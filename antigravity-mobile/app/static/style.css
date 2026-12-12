@@ -246,6 +246,14 @@ body {
   border-color: rgba(56, 189, 248, 0.3);
 }
 
+.session-item.waiting:not(.active) {
+  border-color: rgba(245, 158, 11, 0.45);
+}
+
+.session-item.ready:not(.active) {
+  border-color: rgba(34, 197, 94, 0.35);
+}
+
 .session-item.confirming {
   background: rgba(239, 68, 68, 0.08);
   border-color: rgba(239, 68, 68, 0.35);
@@ -297,23 +305,59 @@ body {
   gap: 6px;
 }
 
-.session-working-pill {
+.session-status-pill {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 10.5px;
   font-weight: 650;
-  color: var(--accent);
-  background: var(--accent-soft);
   padding: 1px 6px;
   border-radius: 999px;
+}
+
+.session-status-pill.working {
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.session-status-pill.waiting {
+  color: var(--warning);
+  background: rgba(245, 158, 11, 0.16);
+}
+
+.session-status-pill.ready {
+  color: var(--success);
+  background: rgba(34, 197, 94, 0.14);
+}
+
+.session-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.session-status-dot.working {
+  background: var(--accent);
+  animation: pulse 1s infinite;
+}
+
+.session-status-dot.waiting {
+  background: var(--warning);
+  animation: pulse 1s infinite;
+}
+
+.session-status-dot.ready {
+  background: var(--success);
 }
 
 #btn-open-drawer {
   position: relative;
 }
 
-#btn-open-drawer.has-bg-running::after {
+#btn-open-drawer.has-bg-running::after,
+#btn-open-drawer.has-bg-waiting::after,
+#btn-open-drawer.has-bg-ready::after {
   content: "";
   position: absolute;
   top: 7px;
@@ -321,9 +365,21 @@ body {
   width: 8px;
   height: 8px;
   border-radius: 999px;
-  background: var(--accent);
   box-shadow: 0 0 0 2px var(--surface);
+}
+
+#btn-open-drawer.has-bg-running::after {
+  background: var(--accent);
   animation: pulse 1s infinite;
+}
+
+#btn-open-drawer.has-bg-waiting::after {
+  background: var(--warning);
+  animation: pulse 1s infinite;
+}
+
+#btn-open-drawer.has-bg-ready::after {
+  background: var(--success);
 }
 
 .session-item-actions {

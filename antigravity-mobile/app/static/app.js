@@ -95,6 +95,8 @@
     pendingPermissions: [],
     sessions: [],
     runningSessionIds: [],
+    waitingSessionIds: [],
+    unreadSessionIds: [],
     slashItems: [],
     slashIndex: 0,
     activeInfoCommand: null,
@@ -578,6 +580,12 @@
         break;
       case "running_sessions":
         state.runningSessionIds = Array.isArray(msg.runningSessionIds) ? msg.runningSessionIds : [];
+        if (Array.isArray(msg.waitingSessionIds)) {
+          state.waitingSessionIds = msg.waitingSessionIds;
+        }
+        if (Array.isArray(msg.unreadSessionIds)) {
+          state.unreadSessionIds = msg.unreadSessionIds;
+        }
         updateBackgroundRunningBadge();
         renderSessions();
         break;
@@ -594,6 +602,8 @@
     state.title = s.title || "New Chat";
     state.isRunning = Boolean(s.isRunning);
     state.runningSessionIds = Array.isArray(s.runningSessionIds) ? s.runningSessionIds : [];
+    state.waitingSessionIds = Array.isArray(s.waitingSessionIds) ? s.waitingSessionIds : [];
+    state.unreadSessionIds = Array.isArray(s.unreadSessionIds) ? s.unreadSessionIds : [];
     state.modes = s.modes || {};
     state.turboMode = Boolean(s.turboMode);
     state.configOptions = s.configOptions || [];
@@ -770,10 +780,21 @@
   }
 
   function updateBackgroundRunningBadge() {
-    const bgCount = state.runningSessionIds.filter((id) => id && id !== state.sessionId).length;
-    els.btnOpenDrawer.classList.toggle("has-bg-running", bgCount > 0);
-    els.btnOpenDrawer.title =
-      bgCount > 0 ? `${bgCount} conversation(s) working in background` : "Open menu";
+    const bgWaiting = state.waitingSessionIds.filter((id) => id && id !== state.sessionId).length;
+    const bgRunning = state.runningSessionIds.filter((id) => id && id !== state.sessionId).length;
+    const bgUnread = state.unreadSessionIds.filter((id) => id && id !== state.sessionId).length;
+    els.btnOpenDrawer.classList.toggle("has-bg-waiting", bgWaiting > 0);
+    els.btnOpenDrawer.classList.toggle("has-bg-running", bgWaiting === 0 && bgRunning > 0);
+    els.btnOpenDrawer.classList.toggle("has-bg-ready", bgWaiting === 0 && bgRunning === 0 && bgUnread > 0);
+    if (bgWaiting > 0) {
+      els.btnOpenDrawer.title = `${bgWaiting} conversation(s) waiting for approval`;
+    } else if (bgRunning > 0) {
+      els.btnOpenDrawer.title = `${bgRunning} conversation(s) working in background`;
+    } else if (bgUnread > 0) {
+      els.btnOpenDrawer.title = `${bgUnread} conversation(s) have a reply ready`;
+    } else {
+      els.btnOpenDrawer.title = "Open menu";
+    }
   }
 
   function renderSessions() {
@@ -794,7 +815,9 @@
 
     filtered.forEach((s) => {
       const isActive = s.sessionId === state.sessionId;
+      const isWaiting = state.waitingSessionIds.includes(s.sessionId);
       const isRunningBg = state.runningSessionIds.includes(s.sessionId);
+      const isUnread = state.unreadSessionIds.includes(s.sessionId);
       const isConfirming = state.confirmDeleteSessionId === s.sessionId;
       const isDeleting = state.deletingSessionId === s.sessionId;
 
@@ -802,7 +825,7 @@
       row.className =
         "session-item" +
         (isActive ? " active" : "") +
-        (isRunningBg ? " running" : "") +
+        (isWaiting ? " waiting" : isRunningBg ? " running" : isUnread ? " ready" : "") +
         (isConfirming ? " confirming" : "") +
         (isDeleting ? " deleting" : "");
 
@@ -815,12 +838,26 @@
       title.textContent = s.title || "Untitled conversation";
       const meta = document.createElement("div");
       meta.className = "session-item-meta";
-      if (isRunningBg) {
+      if (isWaiting) {
         const pill = document.createElement("span");
-        pill.className = "session-working-pill";
-        const runDot = document.createElement("span");
-        runDot.className = "session-running-dot";
-        pill.append(runDot, document.createTextNode("Working"));
+        pill.className = "session-status-pill waiting";
+        const dot = document.createElement("span");
+        dot.className = "session-status-dot waiting";
+        pill.append(dot, document.createTextNode("Needs approval"));
+        meta.appendChild(pill);
+      } else if (isRunningBg) {
+        const pill = document.createElement("span");
+        pill.className = "session-status-pill working";
+        const dot = document.createElement("span");
+        dot.className = "session-status-dot working";
+        pill.append(dot, document.createTextNode("Working"));
+        meta.appendChild(pill);
+      } else if (isUnread) {
+        const pill = document.createElement("span");
+        pill.className = "session-status-pill ready";
+        const dot = document.createElement("span");
+        dot.className = "session-status-dot ready";
+        pill.append(dot, document.createTextNode("Ready"));
         meta.appendChild(pill);
       }
       const timeSpan = document.createElement("span");

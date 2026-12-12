@@ -146,6 +146,25 @@ class ACPClient:
         self._session_states: dict[str, SessionState] = {}
         self._loading_session_id: str | None = None
         self._running_tasks: dict[str, asyncio.Task[None]] = {}
+        self._unread_sessions: set[str] = set()
+
+    def _waiting_session_ids(self) -> list[str]:
+        ids: list[str] = []
+        for p in self._pending_permissions.values():
+            sid = p.session_id
+            if sid and sid not in ids:
+                ids.append(sid)
+        return ids
+
+    def _session_status_payload(self) -> dict[str, Any]:
+        return {
+            "runningSessionIds": list(self._running_tasks.keys()),
+            "waitingSessionIds": self._waiting_session_ids(),
+            "unreadSessionIds": list(self._unread_sessions),
+        }
+
+    async def _broadcast_session_statuses(self) -> None:
+        await self._broadcast({"type": "running_sessions", **self._session_status_payload()})
 
     def _active_state(self) -> SessionState:
         if self.active_session_id and self.active_session_id in self._session_states:
@@ -363,6 +382,7 @@ class ACPClient:
             if not task.done():
                 task.cancel()
         self._running_tasks.clear()
+        self._unread_sessions.clear()
         self._session_states.clear()
 
         for fut in self._pending_requests.values():
@@ -535,7 +555,9 @@ class ACPClient:
             params=params,
         )
         self._pending_permissions[req_id] = perm
-        await self._broadcast({"type": "permission_request", "permission": perm.to_dict()})
+        if not session_id or session_id == self.active_session_id:
+            await self._broadcast({"type": "permission_request", "permission": perm.to_dict()})
+        await self._broadcast_session_statuses()
 
     async def respond_permission(
         self,
@@ -561,6 +583,7 @@ class ACPClient:
                 "cancelled": cancelled,
             }
         )
+        await self._broadcast_session_statuses()
         return True
 
     async def _handle_session_update(self, params: dict[str, Any]) -> None:
@@ -891,6 +914,7 @@ class ACPClient:
                         logger.debug("session/close before delete ignored: %s", exc)
 
             self._session_states.pop(sid, None)
+            self._unread_sessions.discard(sid)
             if deleting_active:
                 self.active_session_id = None
                 self.usage = {}
@@ -957,6 +981,7 @@ class ACPClient:
     async def load_session(self, session_id: str, title: str | None = None) -> dict[str, Any]:
         async with self._session_lock:
             await self.ensure_connected()
+            self._unread_sessions.discard(session_id)
 
             # If this session is already warm in memory (especially if currently running!),
             # switch straight to its live state WITHOUT calling `session/load` on ACP,
@@ -1077,6 +1102,7 @@ class ACPClient:
 
         sid = self.active_session_id
         assert sid is not None
+        self._unread_sessions.discard(sid)
         st = self._session_states.setdefault(sid, SessionState(session_id=sid, title=self.session_title or "New Chat"))
         st.last_accessed = time.time()
 
@@ -1098,9 +1124,9 @@ class ACPClient:
                     timeout=None,
                 )
                 self._running_tasks.pop(sid, None)
-                await self._broadcast(
-                    {"type": "running_sessions", "runningSessionIds": list(self._running_tasks.keys())}
-                )
+                if sid != self.active_session_id:
+                    self._unread_sessions.add(sid)
+                await self._broadcast_session_statuses()
                 if sid == self.active_session_id:
                     await self._broadcast(
                         {
@@ -1112,16 +1138,14 @@ class ACPClient:
                     )
             except asyncio.CancelledError:
                 self._running_tasks.pop(sid, None)
-                await self._broadcast(
-                    {"type": "running_sessions", "runningSessionIds": list(self._running_tasks.keys())}
-                )
+                await self._broadcast_session_statuses()
                 if sid == self.active_session_id:
                     await self._broadcast({"type": "turn_end", "sessionId": sid, "stopReason": "cancelled"})
             except Exception as exc:
                 self._running_tasks.pop(sid, None)
-                await self._broadcast(
-                    {"type": "running_sessions", "runningSessionIds": list(self._running_tasks.keys())}
-                )
+                if sid != self.active_session_id:
+                    self._unread_sessions.add(sid)
+                await self._broadcast_session_statuses()
                 err_text = str(exc)
                 logger.warning("Prompt failed on session %s: %s", sid, err_text)
                 if self.auth_required or "auth" in err_text.lower() or "sign in" in err_text.lower():
@@ -1133,9 +1157,7 @@ class ACPClient:
         task = asyncio.create_task(_run_turn(), name=f"acp-prompt-{sid[:8]}")
         self._running_tasks[sid] = task
         await self._broadcast({"type": "turn_start", "sessionId": sid, "userItem": user_item})
-        await self._broadcast(
-            {"type": "running_sessions", "runningSessionIds": list(self._running_tasks.keys())}
-        )
+        await self._broadcast_session_statuses()
 
     async def cancel_turn(self, session_id: str | None = None) -> None:
         target_sid = session_id or self.active_session_id
@@ -1207,7 +1229,7 @@ class ACPClient:
             "availableCommands": self.available_commands,
             "usage": self.usage,
             "isRunning": self.is_running,
-            "runningSessionIds": list(self._running_tasks.keys()),
+            **self._session_status_payload(),
             "authRequired": self.auth_required,
             "lastError": self.last_error,
             "timeline": window,

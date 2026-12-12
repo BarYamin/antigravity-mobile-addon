@@ -553,6 +553,34 @@ for raw in sys.stdin:
         finally:
             await client.stop()
 
+    async def test_background_waiting_and_unread_session_statuses(self) -> None:
+        client = ACPClient(cwd="/tmp")
+        client.active_session_id = "sess-b"
+        await client._handle_permission_request(
+            "rpc-1",
+            {
+                "sessionId": "sess-a",
+                "toolCall": {"toolCallId": "tc-1", "name": "run_command"},
+                "options": [{"optionId": "allow_once", "name": "Allow"}],
+            },
+        )
+        snap = client.snapshot()
+        self.assertEqual(snap["waitingSessionIds"], ["sess-a"])
+        # Active session B should NOT see session A's permission card
+        self.assertEqual(snap["pendingPermissions"], [])
+
+        # Mark sess-a unread (as happens when background turn finishes while viewing sess-b)
+        client._unread_sessions.add("sess-a")
+        self.assertIn("sess-a", client.snapshot()["unreadSessionIds"])
+
+        # Switching to sess-a clears unread and reveals sess-a's pending permission card
+        client._session_states["sess-a"] = client._default_state
+        client.connected = True
+        client._proc = type("FakeProc", (), {"returncode": None})()
+        snap_a = await client.load_session("sess-a", title="A")
+        self.assertNotIn("sess-a", snap_a["unreadSessionIds"])
+        self.assertEqual(len(snap_a["pendingPermissions"]), 1)
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

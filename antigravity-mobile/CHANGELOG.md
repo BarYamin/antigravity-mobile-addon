@@ -2,6 +2,10 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.0.10
+- Added **`● Needs approval`** (amber pulsing) badge in the conversation drawer and amber dot on the **☰** button whenever a background conversation is waiting on a permission prompt
+- Added **`● Ready`** (green) badge in the conversation drawer and green dot on the **☰** button when a background conversation finishes its reply while you are viewing another chat (auto-clears on open)
+
 ## 1.0.9
 - Added per-session live state caching in `ACPClient` so switching away from and **back to** a running conversation no longer calls `session/load` on ACP (preventing `agy acp`'s `ForceStopCascadeTree` cancellation) and preserves all background progress in real time
 - Added pulsing **`● Working`** badge on actively processing conversations in the drawer and a pulsing dot on the top-left **☰** button when another conversation is running in the background
