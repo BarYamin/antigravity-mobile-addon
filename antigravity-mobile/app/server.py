@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -25,6 +26,26 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
 
 
+def _compute_asset_version() -> str:
+    h = hashlib.sha256()
+    for name in ("app.js", "style.css"):
+        p = STATIC_DIR / name
+        if p.is_file():
+            h.update(p.read_bytes())
+    return h.hexdigest()[:10]
+
+
+@web.middleware
+async def _no_cache_static_middleware(
+    request: web.Request,
+    handler: Any,
+) -> web.StreamResponse:
+    resp = await handler(request)
+    if request.path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    return resp
+
+
 def create_app(
     acp: ACPClient | None = None,
     ttyd_url: str | None = None,
@@ -37,7 +58,11 @@ def create_app(
         ttyd_url = os.environ.get("TTYD_UPSTREAM", "http://127.0.0.1:7682")
     terminal_upstream = ttyd_url.rstrip("/")
 
-    app = web.Application(client_max_size=20 * 1024 * 1024)
+    app = web.Application(
+        client_max_size=20 * 1024 * 1024,
+        middlewares=[_no_cache_static_middleware],
+    )
+    asset_version = _compute_asset_version()
     app["acp"] = client
     app["login_mgr"] = login_mgr
     app["ttyd_url"] = terminal_upstream
@@ -87,8 +112,17 @@ def create_app(
     # ------------------------------------------------------------------
 
     async def handle_index(_request: web.Request) -> web.StreamResponse:
-        return web.FileResponse(
-            STATIC_DIR / "index.html",
+        html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+        html = html.replace(
+            'href="./static/style.css"',
+            f'href="./static/style.css?v={asset_version}"',
+        ).replace(
+            'src="./static/app.js"',
+            f'src="./static/app.js?v={asset_version}"',
+        )
+        return web.Response(
+            text=html,
+            content_type="text/html",
             headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
         )
 
@@ -319,6 +353,13 @@ async def _dispatch_ws_command(
             before_offset = int(data.get("beforeOffset") or 0)
             page = client.get_older_history(before_offset)
             await send_json({"type": "older_history", **page})
+        elif cmd == "run_local_command":
+            sub = str(data.get("command") or "").strip().lower()
+            if not sub:
+                await send_json({"type": "error", "error": "Missing command"})
+                return
+            result = await client.run_cli_info(sub)
+            await send_json({"type": "local_command_result", **result})
         elif cmd == "prompt":
             await client.send_prompt(
                 text=str(data.get("text") or ""),

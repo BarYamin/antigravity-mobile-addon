@@ -142,11 +142,73 @@ class ACPClient:
             cmd.append("--dangerously-skip-permissions")
         return cmd
 
+    def _agy_binary(self) -> str:
+        return self.command[0] if self.command and os.path.basename(self.command[0]) == "agy" else "agy"
+
     def _default_clean_command(self) -> list[str]:
         if self.clean_command is not None:
             return list(self.clean_command)
-        binary = self.command[0] if self.command and os.path.basename(self.command[0]) == "agy" else "agy"
-        return [binary, "conversations", "clean", "--yes"]
+        return [self._agy_binary(), "conversations", "clean", "--yes"]
+
+    async def run_cli_info(
+        self,
+        command_name: str,
+        *,
+        cli_prefix: list[str] | None = None,
+    ) -> dict[str, Any]:
+        cmd_key = (command_name or "").strip().lower()
+        allowed: dict[str, list[str]] = {
+            "usage": ["usage", "--json"],
+            "mcp": ["mcp", "list"],
+            "plugins": ["plugin", "list"],
+            "changelog": ["changelog"],
+        }
+        if cmd_key not in allowed:
+            raise ValueError(f"Unsupported CLI info command: {command_name}")
+
+        prefix = list(cli_prefix) if cli_prefix is not None else [self._agy_binary()]
+        full_cmd = [*prefix, *allowed[cmd_key]]
+
+        proc_env = os.environ.copy()
+        if self.env:
+            proc_env.update(self.env)
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *full_cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=proc_env,
+            )
+            stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=20.0)
+        except asyncio.TimeoutError as exc:
+            raise RuntimeError(f"Timed out running /{cmd_key}") from exc
+        except FileNotFoundError as exc:
+            raise RuntimeError(f"CLI binary not found: {full_cmd[0]}") from exc
+
+        stdout_text = stdout_b.decode("utf-8", errors="replace").strip()
+        stderr_text = stderr_b.decode("utf-8", errors="replace").strip()
+        if proc.returncode != 0:
+            raise RuntimeError(stderr_text or stdout_text or f"/{cmd_key} failed (exit {proc.returncode})")
+
+        data: dict[str, Any] | None = None
+        if cmd_key == "usage" and stdout_text.startswith("{"):
+            try:
+                parsed = json.loads(stdout_text)
+                if isinstance(parsed, dict):
+                    cmd_obj = parsed.get("command") or {}
+                    data = cmd_obj.get("data") if isinstance(cmd_obj, dict) else None
+                    if not data and "groups" in parsed:
+                        data = parsed
+                    if isinstance(parsed.get("response"), str) and parsed["response"].strip():
+                        stdout_text = parsed["response"].strip()
+            except json.JSONDecodeError:
+                data = None
+
+        if len(stdout_text) > 12_000:
+            stdout_text = _truncate_str(stdout_text, 12_000)
+
+        return {"command": cmd_key, "data": data, "text": stdout_text}
 
     def subscribe(self, callback: EventCallback) -> Callable[[], None]:
         self._subscribers.add(callback)

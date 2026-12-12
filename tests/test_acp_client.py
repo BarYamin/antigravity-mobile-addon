@@ -444,6 +444,32 @@ for raw in sys.stdin:
         finally:
             unsub()
 
+    async def test_run_cli_info_usage_and_allowlist(self) -> None:
+        fake_cli = r"""
+import json, sys
+if sys.argv[1:3] == ["usage", "--json"]:
+    print(json.dumps({
+        "status": "SUCCESS",
+        "response": "Gemini Models\tWeekly\t75%",
+        "command": {
+            "name": "usage",
+            "data": {
+                "groups": [{"name": "Gemini Models", "buckets": [{"name": "Weekly", "remaining_fraction": 0.75}]}]
+            }
+        }
+    }))
+else:
+    print("ok", " ".join(sys.argv[1:]))
+"""
+        client = ACPClient(cwd="/tmp")
+        res = await client.run_cli_info("usage", cli_prefix=[sys.executable, "-c", fake_cli])
+        self.assertEqual(res["command"], "usage")
+        self.assertEqual(res["data"]["groups"][0]["name"], "Gemini Models")
+        self.assertIn("75%", res["text"])
+
+        with self.assertRaises(ValueError):
+            await client.run_cli_info("rm -rf /", cli_prefix=[sys.executable, "-c", fake_cli])
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

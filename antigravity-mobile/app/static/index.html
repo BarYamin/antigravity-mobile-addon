@@ -258,6 +258,22 @@
     </div>
   </div>
 
+  <!-- Info / Quota Modal (/usage, /mcp, /plugins, /changelog, /help) -->
+  <div id="info-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="info-modal-title">
+    <div class="modal-card info-modal-card">
+      <div class="modal-header">
+        <h2 id="info-modal-title">Info</h2>
+        <div class="modal-header-actions">
+          <button id="btn-refresh-info" type="button" class="text-btn hidden" title="Refresh">Refresh</button>
+          <button id="btn-close-info" type="button" class="icon-btn" aria-label="Close dialog">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+      <div id="info-modal-body" class="info-modal-body"></div>
+    </div>
+  </div>
+
   <!-- Toast notifications -->
   <div id="toast" class="toast hidden" role="status"></div>
 

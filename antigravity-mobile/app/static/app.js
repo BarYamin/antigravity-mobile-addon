@@ -40,6 +40,11 @@
     loginCodeInput: $("login-code-input"),
     btnSubmitLoginCode: $("btn-submit-login-code"),
     loginError: $("login-error"),
+    infoModal: $("info-modal"),
+    infoModalTitle: $("info-modal-title"),
+    infoModalBody: $("info-modal-body"),
+    btnCloseInfo: $("btn-close-info"),
+    btnRefreshInfo: $("btn-refresh-info"),
     chatView: $("chat-view"),
     terminalView: $("terminal-view"),
     terminalFrame: $("terminal-frame"),
@@ -89,6 +94,9 @@
     loadingOlderHistory: false,
     pendingPermissions: [],
     sessions: [],
+    slashItems: [],
+    slashIndex: 0,
+    activeInfoCommand: null,
     confirmDeleteSessionId: null,
     confirmDeleteTimer: null,
     deletingSessionId: null,
@@ -564,6 +572,9 @@
         });
         break;
       }
+      case "local_command_result":
+        renderLocalCommandResult(msg);
+        break;
     }
   }
 
@@ -1531,6 +1542,37 @@
   });
 
   els.promptInput.addEventListener("keydown", (e) => {
+    const slashOpen = !els.slashPopover.classList.contains("hidden") && state.slashItems.length > 0;
+    if (slashOpen) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSlashIndex((state.slashIndex + 1) % state.slashItems.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSlashIndex((state.slashIndex - 1 + state.slashItems.length) % state.slashItems.length);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        hideSlashPopover();
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const chosen = state.slashItems[state.slashIndex];
+        if (chosen) applySlashCommand(chosen, { executeInstant: false });
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        e.preventDefault();
+        const chosen = state.slashItems[state.slashIndex];
+        if (chosen) applySlashCommand(chosen, { executeInstant: true });
+        return;
+      }
+    }
+
     if (e.key === "Enter" && !e.shiftKey) {
       // On desktop Enter sends; on mobile soft keyboards Enter inserts newline unless enterkeyhint triggers
       const isTouch = window.matchMedia("(pointer: coarse)").matches;
@@ -1541,12 +1583,47 @@
     }
   });
 
+  // Global Escape handler for modals, drawer, and slash menu
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (els.infoModal && !els.infoModal.classList.contains("hidden")) {
+      closeInfoModal();
+      e.preventDefault();
+    } else if (els.loginModal && !els.loginModal.classList.contains("hidden")) {
+      closeLoginModal();
+      e.preventDefault();
+    } else if (els.drawer && els.drawer.classList.contains("open")) {
+      closeDrawer();
+      e.preventDefault();
+    } else if (els.slashPopover && !els.slashPopover.classList.contains("hidden")) {
+      hideSlashPopover();
+      e.preventDefault();
+    }
+  });
+
   els.btnSend.addEventListener("click", submitPrompt);
   els.btnStop.addEventListener("click", () => sendWS({ type: "cancel" }));
 
   function submitPrompt() {
     const text = els.promptInput.value.trim();
-    if ((!text && !state.attachments.length) || state.isRunning) return;
+    if (!text && !state.attachments.length) return;
+
+    // Intercept instant local slash commands even when sent manually via button/Enter
+    if (!state.attachments.length && text.startsWith("/")) {
+      const cmdToken = text.slice(1).split(/\s+/)[0].toLowerCase();
+      const rest = text.slice(1 + cmdToken.length).trim();
+      const localCmd = localSlashCommands.find((c) => c.name === cmdToken);
+      if (localCmd && !rest) {
+        els.promptInput.value = "";
+        autoResizeInput();
+        hideSlashPopover();
+        updateSendEnabled();
+        runLocalSlashCommand(localCmd.name);
+        return;
+      }
+    }
+
+    if (state.isRunning) return;
 
     const ok = sendWS({
       type: "prompt",
@@ -1577,13 +1654,282 @@
     });
   });
 
-  // Slash command menu
-  const haQuickCommands = [
-    { name: "status", description: "Check status of HA entities (e.g. /status climate)" },
-    { name: "debug", description: "Inspect recent Home Assistant error logs" },
-    { name: "reload", description: "Check and hot-reload HA automations & scripts" },
-    { name: "toggle", description: "Toggle a Home Assistant entity" },
+  // Slash command menu (Local instant menus + ACP skills/workflows + HA shortcuts)
+  const localSlashCommands = [
+    { name: "usage", description: "Show account quota usage & reset timers", tag: "app", instant: true },
+    { name: "model", description: "Open model & thinking level selector", tag: "app", instant: true },
+    { name: "mode", description: "Open execution mode selector", tag: "app", instant: true },
+    { name: "conversations", description: "Browse, resume, or delete conversations", tag: "app", instant: true },
+    { name: "new", description: "Start a new conversation", tag: "app", instant: true },
+    { name: "clear", description: "Clear screen and start a new conversation", tag: "app", instant: true },
+    { name: "mcp", description: "List configured MCP servers", tag: "cli", instant: true },
+    { name: "plugins", description: "List installed Antigravity plugins", tag: "cli", instant: true },
+    { name: "changelog", description: "View Antigravity CLI release notes", tag: "cli", instant: true },
+    { name: "terminal", description: "Switch to fallback Terminal shell", tag: "app", instant: true },
+    { name: "restart", description: "Restart Antigravity ACP backend", tag: "app", instant: true },
+    { name: "help", description: "Show all slash commands & keyboard shortcuts", tag: "app", instant: true },
   ];
+
+  const haQuickCommands = [
+    { name: "status", description: "Check status of HA entities (e.g. /status climate)", tag: "ha" },
+    { name: "debug", description: "Inspect recent Home Assistant error logs", tag: "ha" },
+    { name: "reload", description: "Check and hot-reload HA automations & scripts", tag: "ha" },
+    { name: "toggle", description: "Toggle a Home Assistant entity", tag: "ha" },
+  ];
+
+  function openInfoModal(title, bodyNodeOrHtml, { refreshCmd = null } = {}) {
+    state.activeInfoCommand = refreshCmd;
+    els.infoModalTitle.textContent = title;
+    els.infoModalBody.innerHTML = "";
+    if (typeof bodyNodeOrHtml === "string") {
+      els.infoModalBody.innerHTML = bodyNodeOrHtml;
+    } else if (bodyNodeOrHtml) {
+      els.infoModalBody.appendChild(bodyNodeOrHtml);
+    }
+    els.btnRefreshInfo.classList.toggle("hidden", !refreshCmd);
+    els.infoModal.classList.remove("hidden");
+  }
+
+  function closeInfoModal() {
+    els.infoModal.classList.add("hidden");
+    state.activeInfoCommand = null;
+  }
+
+  els.btnCloseInfo.addEventListener("click", closeInfoModal);
+  els.infoModal.addEventListener("click", (e) => {
+    if (e.target === els.infoModal) closeInfoModal();
+  });
+  els.btnRefreshInfo.addEventListener("click", () => {
+    if (state.activeInfoCommand) {
+      runLocalSlashCommand(state.activeInfoCommand);
+    }
+  });
+
+  function runLocalSlashCommand(name) {
+    if (name === "new" || name === "clear") {
+      startNewChat();
+      return;
+    }
+    if (name === "model") {
+      openDrawer();
+      setTimeout(() => els.selectModel.focus(), 120);
+      return;
+    }
+    if (name === "mode") {
+      openDrawer();
+      setTimeout(() => els.selectMode.focus(), 120);
+      return;
+    }
+    if (name === "conversations") {
+      openDrawer();
+      setTimeout(() => els.sessionSearch.focus(), 120);
+      return;
+    }
+    if (name === "terminal") {
+      openTerminalView();
+      return;
+    }
+    if (name === "restart") {
+      showToast("Restarting ACP…");
+      sendWS({ type: "restart_acp" });
+      return;
+    }
+    if (name === "help") {
+      renderHelpModal();
+      return;
+    }
+    if (name === "usage" || name === "mcp" || name === "plugins" || name === "changelog") {
+      const titles = {
+        usage: "Quota & Usage",
+        mcp: "MCP Servers",
+        plugins: "Installed Plugins",
+        changelog: "Antigravity CLI Changelog",
+      };
+      openInfoModal(
+        titles[name],
+        `<p class="modal-muted">Loading /${escapeHtml(name)}…</p>`,
+        { refreshCmd: name }
+      );
+      sendWS({ type: "run_local_command", command: name });
+    }
+  }
+
+  function renderLocalCommandResult(msg) {
+    const cmd = msg.command || "";
+    if (cmd === "usage") {
+      const wrap = document.createElement("div");
+      wrap.className = "usage-modal-content";
+      const groups = msg.data && Array.isArray(msg.data.groups) ? msg.data.groups : [];
+      if (groups.length) {
+        groups.forEach((g) => {
+          const grp = document.createElement("div");
+          grp.className = "usage-group";
+          const hdr = document.createElement("div");
+          hdr.className = "usage-group-title";
+          hdr.textContent = g.name || "Models";
+          grp.appendChild(hdr);
+          if (g.description) {
+            const sub = document.createElement("div");
+            sub.className = "usage-group-desc";
+            sub.textContent = g.description;
+            grp.appendChild(sub);
+          }
+          (g.buckets || []).forEach((b) => {
+            const pct = Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction ?? 0) * 100)));
+            const lvl = pct <= 20 ? "low" : pct <= 50 ? "mid" : "high";
+            const row = document.createElement("div");
+            row.className = "usage-bucket";
+
+            const top = document.createElement("div");
+            top.className = "usage-bucket-top";
+            const label = document.createElement("span");
+            label.textContent = b.name || b.window || "Limit";
+            const val = document.createElement("span");
+            val.className = "usage-bucket-pct " + lvl;
+            val.textContent = `${pct}%`;
+            top.append(label, val);
+
+            const bar = document.createElement("div");
+            bar.className = "usage-bucket-bar";
+            const fill = document.createElement("div");
+            fill.className = "usage-bucket-fill " + lvl;
+            fill.style.width = `${pct}%`;
+            bar.appendChild(fill);
+
+            row.append(top, bar);
+            const resetNote = b.description || (b.reset_time ? `Resets ${formatResetTime(b.reset_time)}` : "");
+            if (resetNote) {
+              const note = document.createElement("div");
+              note.className = "usage-bucket-note";
+              note.textContent = resetNote;
+              row.appendChild(note);
+            }
+            grp.appendChild(row);
+          });
+          wrap.appendChild(grp);
+        });
+        if (msg.data && msg.data.description) {
+          const foot = document.createElement("p");
+          foot.className = "usage-footnote";
+          foot.textContent = msg.data.description;
+          wrap.appendChild(foot);
+        }
+      } else {
+        const pre = document.createElement("pre");
+        pre.className = "info-pre";
+        pre.textContent = msg.text || "No usage data available.";
+        wrap.appendChild(pre);
+      }
+      openInfoModal("Quota & Usage", wrap, { refreshCmd: "usage" });
+      return;
+    }
+
+    const titles = {
+      mcp: "MCP Servers",
+      plugins: "Installed Plugins",
+      changelog: "Antigravity CLI Changelog",
+    };
+    const pre = document.createElement("pre");
+    pre.className = "info-pre";
+    pre.textContent = msg.text || "(empty output)";
+    openInfoModal(titles[cmd] || "/" + cmd, pre, { refreshCmd: cmd });
+  }
+
+  function formatResetTime(iso) {
+    try {
+      const dt = new Date(iso);
+      const diffMs = dt.getTime() - Date.now();
+      if (diffMs > 0) {
+        const mins = Math.round(diffMs / 60000);
+        const hrs = Math.floor(mins / 60);
+        const remMins = mins % 60;
+        if (hrs >= 24) return `in ${Math.floor(hrs / 24)}d ${hrs % 24}h`;
+        if (hrs > 0) return `in ${hrs}h ${remMins}m`;
+        return `in ${remMins}m`;
+      }
+      return dt.toLocaleString();
+    } catch {
+      return iso;
+    }
+  }
+
+  function renderHelpModal() {
+    const wrap = document.createElement("div");
+    wrap.className = "help-modal-content";
+
+    const kbd = document.createElement("div");
+    kbd.className = "help-shortcuts";
+    kbd.innerHTML =
+      "<strong>Slash Menu Navigation:</strong> <code>↑</code> / <code>↓</code> move · <code>Enter</code> select/run · <code>Tab</code> autocomplete · <code>Esc</code> close";
+    wrap.appendChild(kbd);
+
+    const all = getAllSlashCommands();
+    const list = document.createElement("div");
+    list.className = "help-cmd-list";
+    all.forEach((cmd) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "help-cmd-row";
+      const left = document.createElement("span");
+      left.className = "slash-name";
+      left.textContent = "/" + cmd.name;
+      const right = document.createElement("span");
+      right.className = "slash-desc";
+      right.textContent = cmd.description || "";
+      btn.append(left, right);
+      btn.addEventListener("click", () => {
+        closeInfoModal();
+        applySlashCommand(cmd, { executeInstant: true });
+      });
+      list.appendChild(btn);
+    });
+    wrap.appendChild(list);
+    openInfoModal("Slash Commands & Shortcuts", wrap);
+  }
+
+  function getAllSlashCommands() {
+    const acpCmds = state.availableCommands.map((c) => ({
+      name: c.name,
+      description: c.description || "",
+      tag: "agy",
+      instant: false,
+    }));
+    const merged = [...localSlashCommands, ...acpCmds, ...haQuickCommands];
+    const seen = new Set();
+    return merged.filter((c) => {
+      if (!c.name || seen.has(c.name)) return false;
+      seen.add(c.name);
+      return true;
+    });
+  }
+
+  function applySlashCommand(cmd, { executeInstant = true } = {}) {
+    hideSlashPopover();
+    if (cmd.instant && executeInstant) {
+      els.promptInput.value = "";
+      autoResizeInput();
+      updateSendEnabled();
+      runLocalSlashCommand(cmd.name);
+      return;
+    }
+    els.promptInput.value = "/" + cmd.name + (cmd.instant ? "" : " ");
+    els.promptInput.focus();
+    autoResizeInput();
+    updateSendEnabled();
+  }
+
+  function setSlashIndex(idx) {
+    if (!state.slashItems.length) return;
+    state.slashIndex = Math.max(0, Math.min(idx, state.slashItems.length - 1));
+    const nodes = els.slashPopover.querySelectorAll(".slash-item");
+    nodes.forEach((el, i) => {
+      const active = i === state.slashIndex;
+      el.classList.toggle("selected", active);
+      if (active) {
+        el.scrollIntoView({ block: "nearest" });
+      }
+    });
+  }
 
   function updateSlashPopover() {
     const val = els.promptInput.value;
@@ -1592,37 +1938,43 @@
       return;
     }
     const q = val.slice(1).toLowerCase();
-    const merged = [...state.availableCommands, ...haQuickCommands];
-    const seen = new Set();
-    const list = merged.filter((c) => {
-      if (!c.name || seen.has(c.name)) return false;
-      seen.add(c.name);
-      return c.name.toLowerCase().includes(q);
-    });
+    const list = getAllSlashCommands().filter(
+      (c) =>
+        c.name.toLowerCase().includes(q) ||
+        (c.description || "").toLowerCase().includes(q)
+    );
 
     if (!list.length) {
       hideSlashPopover();
       return;
     }
 
+    state.slashItems = list;
+    state.slashIndex = 0;
+
     els.slashPopover.innerHTML = "";
-    list.slice(0, 12).forEach((cmd) => {
+    list.forEach((cmd, idx) => {
       const btn = document.createElement("button");
-      btn.className = "slash-item";
-      const n = document.createElement("div");
+      btn.type = "button";
+      btn.className = "slash-item" + (idx === 0 ? " selected" : "");
+      const top = document.createElement("div");
+      top.className = "slash-item-top";
+      const n = document.createElement("span");
       n.className = "slash-name";
       n.textContent = "/" + cmd.name;
+      top.appendChild(n);
+      if (cmd.tag) {
+        const tag = document.createElement("span");
+        tag.className = "slash-tag " + cmd.tag;
+        tag.textContent = cmd.tag;
+        top.appendChild(tag);
+      }
       const d = document.createElement("div");
       d.className = "slash-desc";
       d.textContent = cmd.description || "";
-      btn.append(n, d);
-      btn.addEventListener("click", () => {
-        els.promptInput.value = "/" + cmd.name + " ";
-        els.promptInput.focus();
-        autoResizeInput();
-        updateSendEnabled();
-        hideSlashPopover();
-      });
+      btn.append(top, d);
+      btn.addEventListener("mouseenter", () => setSlashIndex(idx));
+      btn.addEventListener("click", () => applySlashCommand(cmd, { executeInstant: true }));
       els.slashPopover.appendChild(btn);
     });
     els.slashPopover.classList.remove("hidden");
@@ -1630,6 +1982,8 @@
 
   function hideSlashPopover() {
     els.slashPopover.classList.add("hidden");
+    state.slashItems = [];
+    state.slashIndex = 0;
   }
 
   els.btnSlash.addEventListener("click", () => {
