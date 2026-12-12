@@ -10,6 +10,6 @@ A **mobile-first native chat Web UI** for Google Antigravity (`agy`) running dir
 - **Live streaming** with Markdown, tables, copyable code blocks, `file://` path badges, inline file diffs, collapsible reasoning, grouped multi-step operations, live **Steps** checklist cards, and background-activity pills
 - **Non-blocking multi-session drawer** — search, **Pin**, **Rename**, switch chats without cancelling active runs (`Working` / `Needs input` / `Ready` badges), queue follow-ups mid-turn, paginate large threads, and delete conversations
 - **Slash command menus** including native **`/usage`** quota tracking, `/model`, `/mode`, `/mcp`, `/plugins`, and Home Assistant shortcuts
-- **Built-in Home Assistant harness** (`ha`, `ha-api`, automatic YAML backups, and safety guardrails)
+- **Built-in Home Assistant harness** (auto-wired HA MCP Server `/api/mcp`, `ha`, `ha-api`, automatic YAML backups, and safety guardrails)
 
 See the **Documentation** tab after installing for setup instructions, configuration options, and known limitations.

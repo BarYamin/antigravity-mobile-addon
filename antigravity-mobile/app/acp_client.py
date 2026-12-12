@@ -19,6 +19,7 @@ logger = logging.getLogger("antigravity.acp")
 EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,127}$")
+_BEARER_TOKEN_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"']+")
 
 # Bounds to prevent oversized WebSocket frames (HA Ingress ~4 MiB proxy limit)
 # and mobile WebView freezes when resuming large CLI conversations.
@@ -470,8 +471,8 @@ class ACPClient:
         except FileNotFoundError as exc:
             raise RuntimeError(f"CLI binary not found: {full_cmd[0]}") from exc
 
-        stdout_text = stdout_b.decode("utf-8", errors="replace").strip()
-        stderr_text = stderr_b.decode("utf-8", errors="replace").strip()
+        stdout_text = _BEARER_TOKEN_RE.sub(r"\1[REDACTED]", stdout_b.decode("utf-8", errors="replace").strip())
+        stderr_text = _BEARER_TOKEN_RE.sub(r"\1[REDACTED]", stderr_b.decode("utf-8", errors="replace").strip())
         if proc.returncode != 0:
             raise RuntimeError(stderr_text or stdout_text or f"/{cmd_key} failed (exit {proc.returncode})")
 

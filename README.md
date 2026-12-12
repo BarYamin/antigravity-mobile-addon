@@ -78,6 +78,7 @@ Instead of wrapping a terminal emulator as the primary interface, it connects di
 - **Full keyboard support**: `↑`/`↓` to navigate the `/` menu, `Enter` to run/insert, `Tab` to autocomplete, and `Esc` to close popovers, modals, or the drawer.
 
 ### Built-In Home Assistant Smart-Home Harness
+- **Auto-wired Home Assistant MCP Server (`enable_ha_mcp: true`)**: Automatically probes Home Assistant's built-in *Model Context Protocol Server* integration (`/api/mcp`) on startup and registers it with `agy` using Supervisor authentication (zero manual tokens; cleanly skipped if not installed).
 - Pre-installed **`ha`** Supervisor CLI, optimized **`ha-api`** REST helper, **`yq`**, **`jq`**, **`yamllint`**, and **`ripgrep`**.
 - Automatic live entity cache (`/tmp/ha_entity_cache.tsv`) to minimize token burn.
 - Pre-loaded HA skills (automations, Lovelace dashboards, device control, diagnostics, helpers, notifications) and YAML pre-edit backup hooks (`/data/backups/`).
@@ -128,6 +129,7 @@ Click the **Add Repository** badge at the top of this README, or manually add th
 | `allow_turbo_mode` | `false` | Opt-in toggle to enable **`⚡ Turbo`** (`--dangerously-skip-permissions`) in the UI Mode menu and config |
 | `enable_safety_hooks` | `true` | Enables pre-edit YAML backup and post-edit validation hooks |
 | `auto_backup_before_edit` | `true` | Saves timestamped YAML backups under `/data/backups/` |
+| `enable_ha_mcp` | `true` | Auto-wires Home Assistant's built-in MCP Server (`/api/mcp`) into `agy` when enabled in HA |
 | `enable_terminal_tab` | `true` | Enables the internal fallback `ttyd` terminal tab |
 | `gemini_api_key` | `""` | Optional Gemini API key (leave empty for Google OAuth) |
 

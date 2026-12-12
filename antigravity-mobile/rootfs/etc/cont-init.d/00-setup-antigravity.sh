@@ -90,6 +90,127 @@ else
     bashio::log.info "Home Assistant safety hooks disabled."
 fi
 
+# 3b. Auto-wire Home Assistant built-in MCP Server (/api/mcp) if enabled & available
+ENABLE_HA_MCP=$(bashio::config 'enable_ha_mcp')
+if [ -z "${ENABLE_HA_MCP}" ] || [ "${ENABLE_HA_MCP}" = "null" ]; then
+    ENABLE_HA_MCP="true"
+fi
+MCP_STATUS=$(ENABLE_HA_MCP="${ENABLE_HA_MCP}" SUPERVISOR_TOKEN="${SUPERVISOR_TOKEN:-}" python3 - <<'PY' || echo "error"
+import json
+import os
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+enabled = os.environ.get("ENABLE_HA_MCP", "true").lower() == "true"
+token = os.environ.get("SUPERVISOR_TOKEN", "").strip()
+mcp_url = "http://supervisor/core/api/mcp"
+cfg_path = Path("/data/.gemini/config/mcp_config.json")
+
+data: dict = {}
+if cfg_path.exists():
+    try:
+        loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        data = {}
+
+servers = data.get("mcpServers")
+if not isinstance(servers, dict):
+    servers = {}
+
+def save_cfg() -> None:
+    data["mcpServers"] = servers
+    cfg_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path = cfg_path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp_path, 0o600)
+    tmp_path.replace(cfg_path)
+
+if not enabled:
+    if "home-assistant" in servers:
+        servers.pop("home-assistant", None)
+        save_cfg()
+    print("disabled")
+    raise SystemExit(0)
+
+if not token:
+    print("no_token")
+    raise SystemExit(0)
+
+payload = json.dumps({
+    "jsonrpc": "2.0",
+    "id": 1,
+    "method": "initialize",
+    "params": {
+        "protocolVersion": "2025-03-26",
+        "capabilities": {},
+        "clientInfo": {"name": "antigravity-mobile-probe", "version": "1.2.0"},
+    },
+}).encode("utf-8")
+
+req = urllib.request.Request(
+    mcp_url,
+    data=payload,
+    headers={
+        "Authorization": f"Bearer {token}",
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+    },
+    method="POST",
+)
+
+http_status = 0
+try:
+    with urllib.request.urlopen(req, timeout=4) as resp:
+        http_status = getattr(resp, "status", 200)
+except urllib.error.HTTPError as exc:
+    http_status = exc.code
+except Exception:
+    http_status = 0
+
+if http_status == 200:
+    servers["home-assistant"] = {
+        "disabled": False,
+        "headers": {"Authorization": f"Bearer {token}"},
+        "serverUrl": mcp_url,
+    }
+    save_cfg()
+    print("wired")
+elif http_status in (401, 403, 404):
+    if "home-assistant" in servers:
+        servers.pop("home-assistant", None)
+        save_cfg()
+    print(f"not_enabled:{http_status}")
+else:
+    if "home-assistant" in servers and isinstance(servers["home-assistant"], dict):
+        servers["home-assistant"]["headers"] = {"Authorization": f"Bearer {token}"}
+        servers["home-assistant"]["serverUrl"] = mcp_url
+        save_cfg()
+        print(f"refreshed_booting:{http_status}")
+    else:
+        print(f"unreachable:{http_status}")
+PY
+)
+case "${MCP_STATUS}" in
+    wired)
+        bashio::log.info "Home Assistant MCP server auto-wired (http://supervisor/core/api/mcp)."
+        ;;
+    disabled)
+        bashio::log.info "Home Assistant MCP auto-wiring disabled."
+        ;;
+    not_enabled:*)
+        bashio::log.info "Home Assistant MCP Server integration not detected at /api/mcp (${MCP_STATUS#not_enabled:}); skipping auto-wiring. Enable the built-in 'Model Context Protocol Server' integration in HA to use it."
+        ;;
+    refreshed_booting:*)
+        bashio::log.info "Refreshed Home Assistant MCP token while HA Core is starting (${MCP_STATUS#refreshed_booting:})."
+        ;;
+    *)
+        bashio::log.info "Home Assistant MCP server probe skipped (${MCP_STATUS}); restart after HA Core is ready if using MCP."
+        ;;
+esac
+
 # 4. Environment configuration shared by web ACP server & fallback terminal
 GEMINI_API_KEY_VAL=$(bashio::config 'gemini_api_key')
 AUTO_BACKUP_VAL=$(bashio::config 'auto_backup_before_edit')

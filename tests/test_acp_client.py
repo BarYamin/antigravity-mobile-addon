@@ -922,6 +922,18 @@ for raw in sys.stdin:
         remaining_kinds = [a["kind"] for a in client.snapshot()["backgroundActivities"]]
         self.assertEqual(remaining_kinds, ["timer"])
 
+    async def test_run_cli_info_redacts_bearer_tokens(self) -> None:
+        client = ACPClient(cwd="/tmp")
+        fake_cli = [
+            sys.executable,
+            "-c",
+            "print('home-assistant http enabled Authorization: Bearer SUPER_SECRET_TOKEN_999')",
+        ]
+        res = await client.run_cli_info("mcp", cli_prefix=fake_cli)
+        self.assertEqual(res["command"], "mcp")
+        self.assertNotIn("SUPER_SECRET_TOKEN_999", res["text"])
+        self.assertIn("Bearer [REDACTED]", res["text"])
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

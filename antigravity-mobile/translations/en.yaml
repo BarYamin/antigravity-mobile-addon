@@ -17,6 +17,9 @@ configuration:
   auto_backup_before_edit:
     name: Auto-Backup YAML Before Edit
     description: Save timestamped copies of edited YAML files to `/data/backups/`.
+  enable_ha_mcp:
+    name: Auto-Wire Home Assistant MCP Server
+    description: Automatically connects `agy` to Home Assistant's built-in Model Context Protocol Server (`/api/mcp`) using Supervisor authentication when the integration is enabled in Home Assistant.
   enable_terminal_tab:
     name: Enable Terminal Fallback Tab
     description: Run an internal `ttyd` shell accessible from the slide-out menu for OAuth sign-in or raw CLI access.

@@ -1,5 +1,5 @@
 name: Antigravity Mobile
-version: "1.1.0"
+version: "1.2.0"
 slug: antigravity_mobile
 url: "https://github.com/BarYamin/antigravity-mobile-addon"
 image: "ghcr.io/baryamin/antigravity-mobile-{arch}"
@@ -30,6 +30,7 @@ options:
   allow_turbo_mode: false
   enable_safety_hooks: true
   auto_backup_before_edit: true
+  enable_ha_mcp: true
   enable_terminal_tab: true
   gemini_api_key: ""
 schema:
@@ -39,5 +40,6 @@ schema:
   allow_turbo_mode: bool
   enable_safety_hooks: bool
   auto_backup_before_edit: bool
+  enable_ha_mcp: bool
   enable_terminal_tab: bool
   gemini_api_key: "password?"

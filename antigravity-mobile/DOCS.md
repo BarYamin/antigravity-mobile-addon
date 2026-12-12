@@ -41,6 +41,7 @@ Prebuilt multi-architecture Docker images (**`amd64`** & **`aarch64`**) are publ
 | `allow_turbo_mode` | `bool` | `false` | Opt-in toggle that enables **`⚡ Turbo`** (`--dangerously-skip-permissions`) in the chat Mode selector and config. |
 | `enable_safety_hooks` | `bool` | `true` | Enables Home Assistant YAML safety & validation hooks (backs up YAML before edits and runs checks afterward). |
 | `auto_backup_before_edit` | `bool` | `true` | Saves timestamped copies of edited YAML files to `/data/backups/`. |
+| `enable_ha_mcp` | `bool` | `true` | Automatically probes Home Assistant's built-in *Model Context Protocol Server* integration (`/api/mcp`) on startup and wires it into `agy` using Supervisor authentication (cleanly skipped if not installed). |
 | `enable_terminal_tab` | `bool` | `true` | Runs an internal `ttyd` web terminal proxied inside the UI (accessible via **☰ → Terminal** or `/terminal`). |
 | `gemini_api_key` | `password` | `""` | Optional Gemini API key. Leave blank to use interactive Google OAuth sign-in. |
 

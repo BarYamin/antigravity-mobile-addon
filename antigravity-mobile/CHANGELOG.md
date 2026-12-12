@@ -2,6 +2,10 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.2.0
+- Added automatic **Home Assistant MCP Server** wiring (`enable_ha_mcp: true` by default): on startup, probes Home Assistant's built-in *Model Context Protocol Server* integration (`http://supervisor/core/api/mcp`) and automatically registers/refreshes it in `/data/.gemini/config/mcp_config.json` (`0600`) using Supervisor authentication — with zero manual long-lived tokens, preserving all other MCP servers, and cleanly skipping if HA's MCP Server integration isn't enabled
+- Added belt-and-suspenders `Bearer` token redaction to CLI info commands (`/mcp`, `/usage`, `/plugins`, `/changelog`)
+
 ## 1.1.0
 - **First general public release!**
 - Enabled prebuilt multi-architecture Docker images via GitHub Container Registry (`ghcr.io/baryamin/antigravity-mobile-{arch}` for `amd64` and `aarch64`) for fast installation and updates without local Docker builds
