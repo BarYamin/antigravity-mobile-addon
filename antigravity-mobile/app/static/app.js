@@ -67,6 +67,7 @@
     typingIndicator: $("typing-indicator"),
     btnScrollBottom: $("btn-scroll-bottom"),
     slashPopover: $("slash-popover"),
+    queuePreview: $("queue-preview"),
     attachmentsPreview: $("attachments-preview"),
     fileInput: $("file-input"),
     btnAttach: $("btn-attach"),
@@ -96,6 +97,7 @@
     timelineOffset: 0,
     timelineTotal: 0,
     loadingOlderHistory: false,
+    queuedPrompts: [],
     pendingPermissions: [],
     sessions: [],
     runningSessionIds: [],
@@ -614,6 +616,15 @@
       case "local_command_result":
         renderLocalCommandResult(msg);
         break;
+      case "queue_update":
+        if (!msg.sessionId || msg.sessionId === state.sessionId) {
+          state.queuedPrompts = Array.isArray(msg.queuedPrompts) ? msg.queuedPrompts : [];
+          renderQueue();
+        }
+        break;
+      case "prompt_queued":
+        showToast("Follow-up queued");
+        break;
       case "running_sessions": {
         const prevWaitingActive = state.waitingSessionIds.includes(state.sessionId);
         state.runningSessionIds = Array.isArray(msg.runningSessionIds) ? msg.runningSessionIds : [];
@@ -655,6 +666,7 @@
     state.timelineOffset = Number(s.timelineOffset || 0);
     state.timelineTotal = Number(s.timelineTotal || state.timeline.length);
     state.loadingOlderHistory = false;
+    state.queuedPrompts = Array.isArray(s.queuedPrompts) ? s.queuedPrompts : [];
     state.pendingPermissions = Array.isArray(s.pendingPermissions) ? s.pendingPermissions : [];
 
     els.chatTitle.textContent = state.title;
@@ -662,6 +674,7 @@
     renderUsage();
     renderTimeline();
     renderPermissions();
+    renderQueue();
     renderSessions();
     updateRunningUI();
     updateBackgroundRunningBadge();
@@ -1627,8 +1640,45 @@
   function updateRunningUI() {
     els.typingIndicator.classList.toggle("hidden", !state.isRunning);
     els.btnStop.classList.toggle("hidden", !state.isRunning);
-    els.btnSend.classList.toggle("hidden", state.isRunning);
+    els.btnSend.classList.toggle("queue-mode", state.isRunning);
+    els.btnSend.title = state.isRunning ? "Queue follow-up message" : "Send message";
+    els.promptInput.placeholder = state.isRunning
+      ? "Queue a follow-up while working…"
+      : "Message Antigravity…";
     updateSendEnabled();
+  }
+
+  function renderQueue() {
+    if (!els.queuePreview) return;
+    els.queuePreview.innerHTML = "";
+    const items = state.queuedPrompts || [];
+    els.queuePreview.classList.toggle("hidden", items.length === 0);
+    items.forEach((q, idx) => {
+      const chip = document.createElement("div");
+      chip.className = "queue-chip";
+
+      const badge = document.createElement("span");
+      badge.className = "queue-chip-badge";
+      badge.textContent = items.length > 1 ? `⏳ #${idx + 1}` : "⏳ Queued";
+
+      const txt = document.createElement("span");
+      txt.className = "queue-chip-text";
+      const preview = (q.text || "").trim() || (q.imageCount ? `[${q.imageCount} image(s)]` : "");
+      txt.textContent = preview;
+
+      const rm = document.createElement("button");
+      rm.type = "button";
+      rm.className = "queue-chip-remove";
+      rm.title = "Remove queued message";
+      rm.setAttribute("aria-label", "Remove queued message");
+      rm.textContent = "×";
+      rm.addEventListener("click", () => {
+        sendWS({ type: "remove_queued_prompt", id: q.id });
+      });
+
+      chip.append(badge, txt, rm);
+      els.queuePreview.appendChild(chip);
+    });
   }
 
   // ========================================================================
@@ -1847,7 +1897,7 @@
   function updateSendEnabled() {
     const hasText = els.promptInput.value.trim().length > 0;
     const hasAtts = state.attachments.length > 0;
-    els.btnSend.disabled = state.isRunning || (!hasText && !hasAtts);
+    els.btnSend.disabled = !hasText && !hasAtts;
   }
 
   function autoResizeInput() {
@@ -1943,8 +1993,6 @@
         return;
       }
     }
-
-    if (state.isRunning) return;
 
     const ok = sendWS({
       type: "prompt",

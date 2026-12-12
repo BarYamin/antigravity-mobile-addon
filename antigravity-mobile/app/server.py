@@ -378,10 +378,14 @@ async def _dispatch_ws_command(
             result = await client.run_cli_info(sub)
             await send_json({"type": "local_command_result", **result})
         elif cmd == "prompt":
-            await client.send_prompt(
+            res = await client.send_prompt(
                 text=str(data.get("text") or ""),
                 images=data.get("images") or [],
             )
+            if res.get("queued"):
+                await send_json({"type": "prompt_queued", "id": res.get("id")})
+        elif cmd == "remove_queued_prompt":
+            await client.remove_queued_prompt(item_id=data.get("id"))
         elif cmd == "cancel":
             await client.cancel_turn()
         elif cmd == "permission_response":

@@ -609,6 +609,20 @@ for raw in sys.stdin:
         )
         self.assertNotIn("sess-a", client.snapshot()["waitingSessionIds"])
 
+        # Trailing tool_call_update for the ALREADY-answered ask_question must NOT re-trigger waiting
+        await client._handle_session_update(
+            {
+                "sessionId": "sess-a",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-ask-1",
+                    "name": "ask_question",
+                    "status": "completed",
+                },
+            }
+        )
+        self.assertNotIn("sess-a", client.snapshot()["waitingSessionIds"])
+
     async def test_pin_and_rename_sessions_persist_and_sort(self) -> None:
         import tempfile
 
@@ -759,6 +773,74 @@ for raw in sys.stdin:
             self.assertEqual(c_opt.active_session_id, "sess-1")
         finally:
             await c_opt.stop()
+
+    async def test_prompt_queue_while_running_and_remove(self) -> None:
+        fake_server = r"""
+import json, sys, threading, time
+
+lock = threading.Lock()
+seen_prompts = []
+
+def send(obj):
+    with lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+def run_prompt(mid, sid, text):
+    time.sleep(0.18)
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"Echo: {text}"}}}})
+    send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "Fake", "version": "0.1"}, "agentCapabilities": {"loadSession": True}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-q"}})
+    elif method == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        txt = msg["params"]["prompt"][0]["text"]
+        seen_prompts.append(txt)
+        threading.Thread(target=run_prompt, args=(mid, sid, txt), daemon=True).start()
+    elif method == "session/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessions": [], "seen": seen_prompts}})
+"""
+        client = ACPClient(cwd="/tmp", command=[sys.executable, "-u", "-c", fake_server])
+        try:
+            await client.start()
+            await client.new_session()
+
+            res1 = await client.send_prompt("First task")
+            self.assertFalse(res1["queued"])
+            self.assertTrue(client.is_running)
+
+            # Queue two follow-ups while running, then remove the first queued one
+            res2 = await client.send_prompt("Drop me")
+            res3 = await client.send_prompt("Second task")
+            self.assertTrue(res2["queued"])
+            self.assertTrue(res3["queued"])
+            self.assertEqual(len(client.snapshot()["queuedPrompts"]), 2)
+
+            remaining_q = await client.remove_queued_prompt(item_id=res2["id"])
+            self.assertEqual([q["text"] for q in remaining_q], ["Second task"])
+
+            # Wait for both First task and auto-dispatched Second task to finish
+            for _ in range(40):
+                if not client.is_running and not client.snapshot()["queuedPrompts"]:
+                    break
+                await asyncio.sleep(0.05)
+
+            self.assertFalse(client.is_running)
+            self.assertEqual(client.snapshot()["queuedPrompts"], [])
+            res = await client._request("session/list", {"cwd": "/tmp"}, timeout=5.0)
+            self.assertEqual(res.get("seen"), ["First task", "Second task"])
+        finally:
+            await client.stop()
 
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):

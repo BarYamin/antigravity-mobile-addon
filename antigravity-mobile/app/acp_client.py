@@ -87,6 +87,8 @@ class SessionState:
     timeline: list[dict[str, Any]] = field(default_factory=list)
     tool_call_index: dict[str, dict[str, Any]] = field(default_factory=dict)
     steps_tool_call_ids: set[str] = field(default_factory=set)
+    answered_ask_ids: set[str] = field(default_factory=set)
+    queued_prompts: list[dict[str, Any]] = field(default_factory=list)
     usage: dict[str, Any] = field(default_factory=dict)
     modes: dict[str, Any] = field(default_factory=dict)
     models: dict[str, Any] = field(default_factory=dict)
@@ -185,6 +187,26 @@ class ACPClient:
             "waitingSessionIds": self._waiting_session_ids(),
             "unreadSessionIds": list(self._unread_sessions),
         }
+
+    def _mark_asks_answered(self, st: SessionState) -> None:
+        for item in st.timeline:
+            if (
+                item.get("type") == "tool_call"
+                and "ask_question" in str(item.get("name") or "").lower()
+                and item.get("toolCallId")
+            ):
+                st.answered_ask_ids.add(str(item["toolCallId"]))
+
+    @staticmethod
+    def _serialize_queue(st: SessionState) -> list[dict[str, Any]]:
+        return [
+            {
+                "id": q["id"],
+                "text": q.get("text") or "",
+                "imageCount": len(q.get("images") or []),
+            }
+            for q in st.queued_prompts
+        ]
 
     async def _broadcast_session_statuses(self) -> None:
         await self._broadcast({"type": "running_sessions", **self._session_status_payload()})
@@ -744,6 +766,7 @@ class ACPClient:
             content = update.get("content") or {}
             text = content.get("text", "") if content.get("type") == "text" else ""
             if text:
+                self._mark_asks_answered(st)
                 if session_id:
                     self._awaiting_input_sessions.discard(session_id)
                 self._append_text_item("user", text, state=st)
@@ -778,8 +801,16 @@ class ACPClient:
                         await self._broadcast({"type": "plan_update", "entries": compacted})
                 return
             item = self._upsert_tool_call(update, state=st)
-            if session_id and "ask_question" in str(item.get("name") or "").lower():
-                self._awaiting_input_sessions.add(session_id)
+            tc_name = str(item.get("name") or "").lower()
+            tc_id = str(item.get("toolCallId") or "")
+            if "ask_question" in tc_name:
+                if session_id and kind == "tool_call" and tc_id not in st.answered_ask_ids:
+                    self._awaiting_input_sessions.add(session_id)
+                    if self._loading_session_id != session_id:
+                        await self._broadcast_session_statuses()
+            elif session_id and session_id in self._awaiting_input_sessions:
+                self._mark_asks_answered(st)
+                self._awaiting_input_sessions.discard(session_id)
                 if self._loading_session_id != session_id:
                     await self._broadcast_session_statuses()
             if should_broadcast:
@@ -1295,13 +1326,62 @@ class ACPClient:
         self,
         text: str,
         images: list[dict[str, str]] | None = None,
-    ) -> None:
+    ) -> dict[str, Any]:
         await self.ensure_connected()
         if not self.active_session_id:
             await self.new_session()
-        if self.is_running:
-            raise RuntimeError("A turn is already in progress. Tap Stop before sending another prompt.")
 
+        sid = self.active_session_id
+        assert sid is not None
+        clean_images = [img for img in (images or []) if img.get("data")]
+        if not text and not clean_images:
+            return {"queued": False}
+
+        st = self._session_states.setdefault(
+            sid, SessionState(session_id=sid, title=self.session_title or "New Chat")
+        )
+        st.last_accessed = time.time()
+
+        # If this session is already processing a turn, queue the follow-up message
+        if sid in self._running_tasks:
+            entry = {
+                "id": str(uuid.uuid4()),
+                "text": text,
+                "images": clean_images,
+            }
+            st.queued_prompts.append(entry)
+            serialized = self._serialize_queue(st)
+            if sid == self.active_session_id:
+                await self._broadcast({"type": "queue_update", "sessionId": sid, "queuedPrompts": serialized})
+            return {"queued": True, "id": entry["id"], "queuedPrompts": serialized}
+
+        await self._start_turn_for_session(sid, text, clean_images)
+        return {"queued": False}
+
+    async def remove_queued_prompt(
+        self,
+        item_id: str | None = None,
+        session_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        target_sid = session_id or self.active_session_id
+        if not target_sid or target_sid not in self._session_states:
+            return []
+        st = self._session_states[target_sid]
+        if item_id:
+            st.queued_prompts = [q for q in st.queued_prompts if q.get("id") != item_id]
+        else:
+            st.queued_prompts.clear()
+        serialized = self._serialize_queue(st)
+        if target_sid == self.active_session_id:
+            await self._broadcast({"type": "queue_update", "sessionId": target_sid, "queuedPrompts": serialized})
+        return serialized
+
+    async def _start_turn_for_session(
+        self,
+        sid: str,
+        text: str,
+        images: list[dict[str, str]] | None = None,
+    ) -> None:
         blocks: list[dict[str, Any]] = []
         if text:
             blocks.append({"type": "text", "text": text})
@@ -1313,12 +1393,13 @@ class ACPClient:
         if not blocks:
             return
 
-        sid = self.active_session_id
-        assert sid is not None
+        st = self._session_states.setdefault(
+            sid, SessionState(session_id=sid, title=self.session_title or "New Chat")
+        )
+        st.last_accessed = time.time()
+        self._mark_asks_answered(st)
         self._unread_sessions.discard(sid)
         self._awaiting_input_sessions.discard(sid)
-        st = self._session_states.setdefault(sid, SessionState(session_id=sid, title=self.session_title or "New Chat"))
-        st.last_accessed = time.time()
 
         # Record user turn immediately in timeline and notify clients
         user_item: dict[str, Any] = {"type": "user", "text": text}
@@ -1338,6 +1419,26 @@ class ACPClient:
                     timeout=None,
                 )
                 self._running_tasks.pop(sid, None)
+                stop_reason = res.get("stopReason", "end_turn")
+
+                # Automatically dispatch next queued prompt if turn completed normally
+                if stop_reason != "cancelled" and st.queued_prompts and self.connected:
+                    next_q = st.queued_prompts.pop(0)
+                    if sid == self.active_session_id:
+                        await self._broadcast(
+                            {
+                                "type": "queue_update",
+                                "sessionId": sid,
+                                "queuedPrompts": self._serialize_queue(st),
+                            }
+                        )
+                    await self._start_turn_for_session(
+                        sid,
+                        str(next_q.get("text") or ""),
+                        next_q.get("images") or [],
+                    )
+                    return
+
                 if sid != self.active_session_id and sid not in self._awaiting_input_sessions:
                     self._unread_sessions.add(sid)
                 await self._broadcast_session_statuses()
@@ -1346,7 +1447,7 @@ class ACPClient:
                         {
                             "type": "turn_end",
                             "sessionId": sid,
-                            "stopReason": res.get("stopReason", "end_turn"),
+                            "stopReason": stop_reason,
                             "usage": res.get("usage"),
                         }
                     )
@@ -1370,7 +1471,8 @@ class ACPClient:
 
         task = asyncio.create_task(_run_turn(), name=f"acp-prompt-{sid[:8]}")
         self._running_tasks[sid] = task
-        await self._broadcast({"type": "turn_start", "sessionId": sid, "userItem": user_item})
+        if sid == self.active_session_id:
+            await self._broadcast({"type": "turn_start", "sessionId": sid, "userItem": user_item})
         await self._broadcast_session_statuses()
 
     async def cancel_turn(self, session_id: str | None = None) -> None:
@@ -1450,6 +1552,7 @@ class ACPClient:
             "timeline": window,
             "timelineOffset": offset,
             "timelineTotal": len(self.timeline),
+            "queuedPrompts": self._serialize_queue(self._active_state()),
             "pendingPermissions": [
                 p.to_dict()
                 for p in self._pending_permissions.values()
