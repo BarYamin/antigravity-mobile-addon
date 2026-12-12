@@ -100,6 +100,8 @@
     slashItems: [],
     slashIndex: 0,
     activeInfoCommand: null,
+    openSessionMenuId: null,
+    renamingSessionId: null,
     confirmDeleteSessionId: null,
     confirmDeleteTimer: null,
     deletingSessionId: null,
@@ -181,8 +183,14 @@
     state.confirmDeleteSessionId = null;
   }
 
-  function closeDrawer() {
+  function clearSessionRowStates() {
     clearDeleteConfirm();
+    state.openSessionMenuId = null;
+    state.renamingSessionId = null;
+  }
+
+  function closeDrawer() {
+    clearSessionRowStates();
     els.drawer.classList.remove("open");
     els.drawerBackdrop.classList.remove("open");
   }
@@ -454,7 +462,7 @@
         break;
       case "session_deleted":
         state.deletingSessionId = null;
-        clearDeleteConfirm();
+        clearSessionRowStates();
         if (Array.isArray(msg.sessions)) {
           state.sessions = msg.sessions;
         } else if (msg.sessionId) {
@@ -462,6 +470,22 @@
         }
         renderSessions();
         showToast("Conversation deleted");
+        break;
+      case "session_pinned":
+        if (Array.isArray(msg.sessions)) {
+          state.sessions = msg.sessions;
+        }
+        clearSessionRowStates();
+        renderSessions();
+        showToast(msg.pinned ? "Conversation pinned" : "Conversation unpinned");
+        break;
+      case "session_renamed":
+        if (Array.isArray(msg.sessions)) {
+          state.sessions = msg.sessions;
+        }
+        clearSessionRowStates();
+        renderSessions();
+        showToast(msg.title ? "Conversation renamed" : "Title reset");
         break;
       case "session_info":
         if (msg.title) {
@@ -821,9 +845,12 @@
 
     filtered.forEach((s) => {
       const isActive = s.sessionId === state.sessionId;
+      const isPinned = Boolean(s.pinned);
       const isWaiting = state.waitingSessionIds.includes(s.sessionId);
       const isRunningBg = state.runningSessionIds.includes(s.sessionId);
       const isUnread = state.unreadSessionIds.includes(s.sessionId);
+      const isMenuOpen = state.openSessionMenuId === s.sessionId;
+      const isRenaming = state.renamingSessionId === s.sessionId;
       const isConfirming = state.confirmDeleteSessionId === s.sessionId;
       const isDeleting = state.deletingSessionId === s.sessionId;
 
@@ -831,9 +858,13 @@
       row.className =
         "session-item" +
         (isActive ? " active" : "") +
+        (isPinned ? " pinned" : "") +
         (isWaiting ? " waiting" : isRunningBg ? " running" : isUnread ? " ready" : "") +
         (isConfirming ? " confirming" : "") +
         (isDeleting ? " deleting" : "");
+
+      const topRow = document.createElement("div");
+      topRow.className = "session-item-top";
 
       const mainBtn = document.createElement("button");
       mainBtn.type = "button";
@@ -841,7 +872,18 @@
       mainBtn.disabled = isDeleting;
       const title = document.createElement("div");
       title.className = "session-item-title";
-      title.textContent = s.title || "Untitled conversation";
+      if (isPinned) {
+        const pinIcon = document.createElement("span");
+        pinIcon.className = "session-pin-icon";
+        pinIcon.textContent = "📌";
+        pinIcon.title = "Pinned";
+        title.appendChild(pinIcon);
+      }
+      const titleText = document.createElement("span");
+      titleText.className = "session-item-title-text";
+      titleText.textContent = s.title || "Untitled conversation";
+      title.appendChild(titleText);
+
       const meta = document.createElement("div");
       meta.className = "session-item-meta";
       if (isWaiting) {
@@ -872,7 +914,7 @@
       mainBtn.appendChild(title);
       mainBtn.appendChild(meta);
       mainBtn.addEventListener("click", () => {
-        if (isDeleting) return;
+        if (isDeleting || isRenaming) return;
         closeDrawer();
         sendWS({ type: "load_session", sessionId: s.sessionId, title: s.title });
       });
@@ -885,14 +927,96 @@
         lbl.className = "session-deleting-label";
         lbl.textContent = "Deleting…";
         actions.appendChild(lbl);
+      } else {
+        const moreBtn = document.createElement("button");
+        moreBtn.type = "button";
+        moreBtn.className = "session-more-btn" + (isMenuOpen || isRenaming || isConfirming ? " open" : "");
+        moreBtn.title = "Conversation options";
+        moreBtn.setAttribute("aria-label", `Options for ${s.title || "conversation"}`);
+        moreBtn.innerHTML =
+          '<svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></svg>';
+        moreBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          const wasOpen = isMenuOpen || isRenaming || isConfirming;
+          clearSessionRowStates();
+          if (!wasOpen) {
+            state.openSessionMenuId = s.sessionId;
+          }
+          renderSessions();
+        });
+        actions.appendChild(moreBtn);
+      }
+
+      topRow.append(mainBtn, actions);
+      row.appendChild(topRow);
+
+      if (isRenaming) {
+        const renameRow = document.createElement("div");
+        renameRow.className = "session-rename-row";
+
+        const input = document.createElement("input");
+        input.type = "text";
+        input.className = "session-rename-input";
+        input.value = s.title || "";
+        input.placeholder = "Conversation title (blank = reset)";
+        input.maxLength = 120;
+
+        const saveRename = () => {
+          const val = input.value.trim();
+          clearSessionRowStates();
+          renderSessions();
+          sendWS({ type: "rename_session", sessionId: s.sessionId, title: val });
+        };
+
+        input.addEventListener("keydown", (ev) => {
+          if (ev.key === "Enter") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            saveRename();
+          } else if (ev.key === "Escape") {
+            ev.preventDefault();
+            ev.stopPropagation();
+            clearSessionRowStates();
+            renderSessions();
+          }
+        });
+
+        const saveBtn = document.createElement("button");
+        saveBtn.type = "button";
+        saveBtn.className = "session-save-btn";
+        saveBtn.textContent = "Save";
+        saveBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          saveRename();
+        });
+
+        const cancelBtn = document.createElement("button");
+        cancelBtn.type = "button";
+        cancelBtn.className = "session-cancel-btn";
+        cancelBtn.textContent = "Cancel";
+        cancelBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          clearSessionRowStates();
+          renderSessions();
+        });
+
+        renameRow.append(input, saveBtn, cancelBtn);
+        row.appendChild(renameRow);
+        setTimeout(() => {
+          input.focus();
+          input.select();
+        }, 0);
       } else if (isConfirming) {
+        const confirmBar = document.createElement("div");
+        confirmBar.className = "session-menu-bar";
+
         const confirmBtn = document.createElement("button");
         confirmBtn.type = "button";
         confirmBtn.className = "session-confirm-btn";
-        confirmBtn.textContent = "Delete";
+        confirmBtn.textContent = "Confirm Delete";
         confirmBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          clearDeleteConfirm();
+          clearSessionRowStates();
           state.deletingSessionId = s.sessionId;
           renderSessions();
           sendWS({ type: "delete_session", sessionId: s.sessionId });
@@ -904,22 +1028,45 @@
         cancelBtn.textContent = "Cancel";
         cancelBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          clearDeleteConfirm();
+          clearSessionRowStates();
           renderSessions();
         });
 
-        actions.append(confirmBtn, cancelBtn);
-      } else {
+        confirmBar.append(confirmBtn, cancelBtn);
+        row.appendChild(confirmBar);
+      } else if (isMenuOpen) {
+        const menuBar = document.createElement("div");
+        menuBar.className = "session-menu-bar";
+
+        const pinBtn = document.createElement("button");
+        pinBtn.type = "button";
+        pinBtn.className = "session-menu-btn";
+        pinBtn.textContent = isPinned ? "Unpin" : "📌 Pin";
+        pinBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          clearSessionRowStates();
+          renderSessions();
+          sendWS({ type: "pin_session", sessionId: s.sessionId, pinned: !isPinned });
+        });
+
+        const renameBtn = document.createElement("button");
+        renameBtn.type = "button";
+        renameBtn.className = "session-menu-btn";
+        renameBtn.textContent = "✏️ Rename";
+        renameBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          clearSessionRowStates();
+          state.renamingSessionId = s.sessionId;
+          renderSessions();
+        });
+
         const delBtn = document.createElement("button");
         delBtn.type = "button";
-        delBtn.className = "session-delete-btn";
-        delBtn.title = "Delete conversation";
-        delBtn.setAttribute("aria-label", `Delete ${s.title || "conversation"}`);
-        delBtn.innerHTML =
-          '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
+        delBtn.className = "session-menu-btn danger";
+        delBtn.textContent = "Delete";
         delBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
-          clearDeleteConfirm();
+          clearSessionRowStates();
           state.confirmDeleteSessionId = s.sessionId;
           state.confirmDeleteTimer = setTimeout(() => {
             if (state.confirmDeleteSessionId === s.sessionId) {
@@ -929,10 +1076,11 @@
           }, 6000);
           renderSessions();
         });
-        actions.appendChild(delBtn);
+
+        menuBar.append(pinBtn, renameBtn, delBtn);
+        row.appendChild(menuBar);
       }
 
-      row.append(mainBtn, actions);
       els.sessionsList.appendChild(row);
     });
   }

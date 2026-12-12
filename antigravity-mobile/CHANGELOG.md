@@ -2,6 +2,10 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.0.12
+- Added **Pin / Unpin** and **Rename** for conversations via a compact **`⋮`** action menu on each conversation row (with inline rename input — no browser popups)
+- Pinned conversations show a `📌` indicator and stay sorted at the top of the drawer; pins and custom titles persist in `/data/session_meta.json` and auto-clean on delete
+
 ## 1.0.11
 - Tracked `ask_question` prompts in `waitingSessionIds` so conversations waiting for your answer display the amber pulsing **`● Needs input`** badge (and amber **☰** dot) until answered
 - Added tappable quick-reply option buttons in chat for unanswered `ask_question` prompts

@@ -349,6 +349,22 @@ async def _dispatch_ws_command(
                 return
             sessions = await client.delete_session(sid)
             await send_json({"type": "session_deleted", "sessionId": sid, "sessions": sessions})
+        elif cmd == "pin_session":
+            sid = str(data.get("sessionId") or "").strip()
+            if not sid:
+                await send_json({"type": "error", "error": "Missing sessionId"})
+                return
+            pinned = bool(data.get("pinned", True))
+            sessions = await client.pin_session(sid, pinned=pinned)
+            await send_json({"type": "session_pinned", "sessionId": sid, "pinned": pinned, "sessions": sessions})
+        elif cmd == "rename_session":
+            sid = str(data.get("sessionId") or "").strip()
+            if not sid:
+                await send_json({"type": "error", "error": "Missing sessionId"})
+                return
+            new_title = str(data.get("title") or "")
+            sessions = await client.rename_session(sid, title=new_title)
+            await send_json({"type": "session_renamed", "sessionId": sid, "title": new_title.strip(), "sessions": sessions})
         elif cmd == "load_older_history":
             before_offset = int(data.get("beforeOffset") or 0)
             page = client.get_older_history(before_offset)

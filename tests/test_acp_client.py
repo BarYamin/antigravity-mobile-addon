@@ -609,6 +609,78 @@ for raw in sys.stdin:
         )
         self.assertNotIn("sess-a", client.snapshot()["waitingSessionIds"])
 
+    async def test_pin_and_rename_sessions_persist_and_sort(self) -> None:
+        import tempfile
+
+        fake_server = r"""
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "Fake", "version": "0.1"}, "agentCapabilities": {"loadSession": True}}})
+    elif method == "session/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessions": [
+            {"sessionId": "sess-1", "title": "Newest Chat", "updatedAt": "2026-12-12T10:00:00Z"},
+            {"sessionId": "sess-2", "title": "Older Chat", "updatedAt": "2026-12-12T08:00:00Z"},
+        ]}})
+    elif method == "session/load":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": msg["params"]["sessionId"]}})
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            meta_file = Path(tmpdir) / "session_meta.json"
+            client = ACPClient(
+                cwd="/tmp",
+                command=[sys.executable, "-u", "-c", fake_server],
+                meta_path=meta_file,
+            )
+            try:
+                await client.start()
+                await client.load_session("sess-2", title="Older Chat")
+
+                # Pin sess-2 -> moves to top
+                sessions = await client.pin_session("sess-2", True)
+                self.assertEqual([s["sessionId"] for s in sessions], ["sess-2", "sess-1"])
+                self.assertTrue(sessions[0]["pinned"])
+                self.assertFalse(sessions[1]["pinned"])
+
+                # Rename sess-2 -> updates list AND active session_title
+                sessions = await client.rename_session("sess-2", "My Pinned HA Project")
+                self.assertEqual(sessions[0]["title"], "My Pinned HA Project")
+                self.assertEqual(client.session_title, "My Pinned HA Project")
+            finally:
+                await client.stop()
+
+            # Reload from disk in a fresh client instance -> pin & rename persist
+            client2 = ACPClient(
+                cwd="/tmp",
+                command=[sys.executable, "-u", "-c", fake_server],
+                meta_path=meta_file,
+            )
+            try:
+                await client2.start()
+                sessions2 = await client2.list_sessions()
+                self.assertEqual([s["sessionId"] for s in sessions2], ["sess-2", "sess-1"])
+                self.assertEqual(sessions2[0]["title"], "My Pinned HA Project")
+                self.assertTrue(sessions2[0]["pinned"])
+
+                # Blank title resets to original title, unpin restores original order
+                await client2.rename_session("sess-2", "")
+                sessions3 = await client2.pin_session("sess-2", False)
+                self.assertEqual([s["sessionId"] for s in sessions3], ["sess-1", "sess-2"])
+                self.assertEqual(sessions3[1]["title"], "Older Chat")
+            finally:
+                await client2.stop()
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

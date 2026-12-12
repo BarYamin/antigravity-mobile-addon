@@ -11,6 +11,7 @@ import shlex
 import time
 import uuid
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 
 logger = logging.getLogger("antigravity.acp")
@@ -106,12 +107,15 @@ class ACPClient:
         env: dict[str, str] | None = None,
         default_mode: str = "default",
         clean_command: list[str] | None = None,
+        meta_path: str | Path | None = None,
     ) -> None:
         self.cwd = cwd
         self.default_mode = default_mode
         self.command = command or self._default_command(default_mode)
         self.env = env
         self.clean_command = clean_command
+        self.meta_path: Path = self._resolve_meta_path(meta_path)
+        self._session_meta: dict[str, dict[str, Any]] = self._load_session_meta()
 
         self._proc: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
@@ -198,6 +202,64 @@ class ACPClient:
         idle.sort()
         for _, old_sid in idle[: len(idle) - MAX_CACHED_IDLE_SESSIONS]:
             self._session_states.pop(old_sid, None)
+
+    @staticmethod
+    def _resolve_meta_path(meta_path: str | Path | None) -> Path:
+        if meta_path is not None:
+            return Path(meta_path)
+        env_path = os.environ.get("AGY_SESSION_META_PATH", "").strip()
+        if env_path:
+            return Path(env_path)
+        data_dir = Path("/data")
+        if data_dir.is_dir() and os.access(data_dir, os.W_OK):
+            return data_dir / "session_meta.json"
+        return Path.home() / ".gemini" / "antigravity-mobile-meta.json"
+
+    def _load_session_meta(self) -> dict[str, dict[str, Any]]:
+        try:
+            if self.meta_path.is_file():
+                loaded = json.loads(self.meta_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    return {
+                        str(k): dict(v)
+                        for k, v in loaded.items()
+                        if isinstance(v, dict)
+                    }
+        except Exception as exc:
+            logger.warning("Failed reading session metadata %s: %s", self.meta_path, exc)
+        return {}
+
+    def _save_session_meta(self) -> None:
+        try:
+            self.meta_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self.meta_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(self._session_meta, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, self.meta_path)
+        except Exception as exc:
+            logger.warning("Failed saving session metadata %s: %s", self.meta_path, exc)
+
+    def _custom_title(self, session_id: str | None) -> str | None:
+        if not session_id:
+            return None
+        meta = self._session_meta.get(session_id)
+        if not meta:
+            return None
+        title = str(meta.get("title") or "").strip()
+        return title or None
+
+    def _enrich_sessions(self, sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        enriched: list[dict[str, Any]] = []
+        for s in sessions:
+            item = dict(s)
+            sid = str(item.get("sessionId") or "")
+            meta = self._session_meta.get(sid) or {}
+            custom_title = str(meta.get("title") or "").strip()
+            if custom_title:
+                item["title"] = custom_title
+            item["pinned"] = bool(meta.get("pinned", False))
+            enriched.append(item)
+        enriched.sort(key=lambda s: 0 if s.get("pinned") else 1)
+        return enriched
 
     @staticmethod
     def _default_command(default_mode: str = "default") -> list[str]:
@@ -646,7 +708,12 @@ class ACPClient:
             return
 
         if kind == "session_info_update":
-            if "title" in update and update["title"]:
+            custom = self._custom_title(session_id)
+            if custom:
+                st.title = custom
+                if is_active:
+                    self.session_title = custom
+            elif "title" in update and update["title"]:
                 st.title = update["title"]
                 if is_active:
                     self.session_title = update["title"]
@@ -862,7 +929,59 @@ class ACPClient:
     async def list_sessions(self) -> list[dict[str, Any]]:
         await self.ensure_connected()
         res = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
-        return res.get("sessions") or []
+        return self._enrich_sessions(res.get("sessions") or [])
+
+    async def pin_session(self, session_id: str, pinned: bool) -> list[dict[str, Any]]:
+        sid = (session_id or "").strip()
+        if not _SESSION_ID_RE.match(sid):
+            raise ValueError("Invalid session ID")
+
+        meta = dict(self._session_meta.get(sid) or {})
+        if pinned:
+            meta["pinned"] = True
+        else:
+            meta.pop("pinned", None)
+        if meta:
+            self._session_meta[sid] = meta
+        else:
+            self._session_meta.pop(sid, None)
+        self._save_session_meta()
+
+        sessions = await self.list_sessions()
+        await self._broadcast({"type": "sessions_list", "sessions": sessions})
+        return sessions
+
+    async def rename_session(self, session_id: str, title: str) -> list[dict[str, Any]]:
+        sid = (session_id or "").strip()
+        if not _SESSION_ID_RE.match(sid):
+            raise ValueError("Invalid session ID")
+
+        clean_title = " ".join((title or "").split())[:120]
+        meta = dict(self._session_meta.get(sid) or {})
+        if clean_title:
+            meta["title"] = clean_title
+        else:
+            meta.pop("title", None)
+        if meta:
+            self._session_meta[sid] = meta
+        else:
+            self._session_meta.pop(sid, None)
+        self._save_session_meta()
+
+        sessions = await self.list_sessions()
+        effective_title = clean_title
+        if not effective_title:
+            for s in sessions:
+                if s.get("sessionId") == sid and s.get("title"):
+                    effective_title = str(s["title"])
+                    break
+        if sid in self._session_states and effective_title:
+            self._session_states[sid].title = effective_title
+        if sid == self.active_session_id and effective_title:
+            self.session_title = effective_title
+            await self._broadcast({"type": "session_info", "title": effective_title, "sessionId": sid})
+        await self._broadcast({"type": "sessions_list", "sessions": sessions})
+        return sessions
 
     async def new_session(self, mode_id: str | None = None) -> dict[str, Any]:
         async with self._session_lock:
@@ -927,6 +1046,9 @@ class ACPClient:
             self._session_states.pop(sid, None)
             self._unread_sessions.discard(sid)
             self._awaiting_input_sessions.discard(sid)
+            if sid in self._session_meta:
+                self._session_meta.pop(sid, None)
+                self._save_session_meta()
             if deleting_active:
                 self.active_session_id = None
                 self.usage = {}
@@ -999,9 +1121,12 @@ class ACPClient:
             # switch straight to its live state WITHOUT calling `session/load` on ACP,
             # because `agy acp`'s `session/load` triggers ForceStopCascadeTree on active runs.
             existing = self._session_states.get(session_id)
+            custom_title = self._custom_title(session_id)
             if existing is not None:
                 existing.last_accessed = time.time()
-                if title and existing.title in ("", "New Chat", "Conversation"):
+                if custom_title:
+                    existing.title = custom_title
+                elif title and existing.title in ("", "New Chat", "Conversation"):
                     existing.title = title
                 self.active_session_id = session_id
                 self.session_title = existing.title or title or "Conversation"
@@ -1017,7 +1142,7 @@ class ACPClient:
                 await self._broadcast({"type": "state_sync", "state": snap})
                 return snap
 
-            st = SessionState(session_id=session_id, title=title or "Conversation")
+            st = SessionState(session_id=session_id, title=custom_title or title or "Conversation")
             self._session_states[session_id] = st
             self.active_session_id = session_id
             self.session_title = st.title

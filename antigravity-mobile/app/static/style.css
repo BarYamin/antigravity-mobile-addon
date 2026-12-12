@@ -228,8 +228,15 @@ body {
   border-radius: 10px;
   padding: 4px 6px 4px 4px;
   display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.session-item-top {
+  display: flex;
   align-items: center;
   gap: 6px;
+  width: 100%;
 }
 
 .session-item:hover,
@@ -280,12 +287,21 @@ body {
 .session-item-title {
   font-size: 14px;
   font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.session-pin-icon {
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.session-item-title-text {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }
 
 .session-running-dot {
@@ -389,7 +405,7 @@ body {
   flex-shrink: 0;
 }
 
-.session-delete-btn {
+.session-more-btn {
   width: 32px;
   height: 32px;
   border: none;
@@ -404,15 +420,77 @@ body {
   transition: opacity 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
 
-.session-delete-btn:hover,
-.session-delete-btn:active {
+.session-more-btn:hover,
+.session-more-btn:active,
+.session-more-btn.open {
   opacity: 1;
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.session-menu-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 4px;
+}
+
+.session-menu-btn {
+  flex: 1;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 5px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.session-menu-btn:hover,
+.session-menu-btn:active {
+  border-color: var(--accent);
+}
+
+.session-menu-btn.danger {
   color: var(--danger);
-  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(239, 68, 68, 0.3);
+  background: rgba(239, 68, 68, 0.08);
+}
+
+.session-rename-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 6px 4px;
+}
+
+.session-rename-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--accent);
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 13px;
+  outline: none;
+}
+
+.session-save-btn {
+  border-radius: 7px;
+  padding: 5px 9px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid transparent;
+  background: var(--accent);
+  color: #082f49;
 }
 
 .session-confirm-btn,
 .session-cancel-btn {
+  flex: 1;
   border-radius: 7px;
   padding: 5px 8px;
   font-size: 12px;
