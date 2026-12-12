@@ -2,6 +2,12 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.1.0
+- **First general public release!**
+- Enabled prebuilt multi-architecture Docker images via GitHub Container Registry (`ghcr.io/baryamin/antigravity-mobile-{arch}` for `amd64` and `aarch64`) for fast installation and updates without local Docker builds
+- Added automated GitHub Actions CI test suite (Python unit tests, packaging & shell validation, and Node.js JS syntax checks) and multi-arch GHCR build pipeline
+- Added GitHub issue templates and expanded public documentation (`README.md`, `DOCS.md`, mobile UI screenshots, and upfront Security & Permissions guidance)
+
 ## 1.0.16
 - Added dedicated live background-activity indicators inside the chat whenever the agent spawns a background `run_command` task (`⚙️`), a `schedule` timer (`⏱️` with live countdown), or a subagent (`🤖`), updating the typing pill dynamically (e.g. `Waiting on timer…`, `Waiting on subagent…`) and clearing automatically when killed or when the turn completes
 

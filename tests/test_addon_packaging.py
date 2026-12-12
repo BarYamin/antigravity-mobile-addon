@@ -32,6 +32,7 @@ class TestAddonPackaging(unittest.TestCase):
         trans = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(trans["configuration"].keys()), set(cfg["options"].keys()))
         self.assertTrue(str(cfg.get("url", "")).startswith("https://github.com/"))
+        self.assertEqual(cfg.get("image"), "ghcr.io/baryamin/antigravity-mobile-{arch}")
 
     def test_publication_docs_and_branding_assets(self) -> None:
         for path in [
