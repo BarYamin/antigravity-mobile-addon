@@ -995,19 +995,27 @@ body {
   flex-direction: column;
 }
 
-.tool-group-list .tool-card {
+.tool-group-list .tool-card,
+.tool-group-list .thought-card {
   border: none;
   border-radius: 0;
   background: transparent;
 }
 
-.tool-group-list .tool-card + .tool-card {
+.tool-group-list > details + details {
   border-top: 1px solid var(--border);
 }
 
-.tool-group-list .tool-card summary {
+.tool-group-list .tool-card summary,
+.tool-group-list .thought-card summary {
   padding: 8px 12px 8px 18px;
   font-size: 12.5px;
+}
+
+.meta-pill.turbo {
+  color: var(--warning);
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.12);
 }
 
 .tool-status-dot {

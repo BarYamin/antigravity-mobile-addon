@@ -926,6 +926,7 @@ class ACPClient:
             "sessionId": self.active_session_id,
             "title": self.session_title,
             "modes": self.modes,
+            "turboMode": "--dangerously-skip-permissions" in self.command,
             "models": self.models,
             "configOptions": self.config_options,
             "availableCommands": self.available_commands,

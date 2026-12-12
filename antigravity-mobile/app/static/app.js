@@ -79,6 +79,7 @@
     title: "New Chat",
     isRunning: false,
     modes: {},
+    turboMode: false,
     configOptions: [],
     availableCommands: [],
     usage: {},
@@ -576,6 +577,7 @@
     state.title = s.title || "New Chat";
     state.isRunning = Boolean(s.isRunning);
     state.modes = s.modes || {};
+    state.turboMode = Boolean(s.turboMode);
     state.configOptions = s.configOptions || [];
     state.availableCommands = s.availableCommands || [];
     state.usage = s.usage || {};
@@ -670,10 +672,15 @@
       thinkOpt ? thinkOpt.currentValue : ""
     );
 
-    const modeOptions =
+    const rawModeOptions =
       modeOpt && modeOpt.options
         ? modeOpt.options
         : (state.modes.availableModes || []).map((m) => ({ value: m.id, name: m.name }));
+    const modeOptions = rawModeOptions.map((m) =>
+      state.turboMode && m.value === "default"
+        ? { ...m, name: "⚡ Turbo" }
+        : m
+    );
     const currentMode =
       (modeOpt && modeOpt.currentValue) || state.modes.currentModeId || "default";
     populateSelect(els.selectMode, modeOptions, currentMode);
@@ -685,7 +692,13 @@
     const modelText = activeModelObj ? activeModelObj.name : "Model";
     const thinkShort = activeThinkObj ? ` · ${activeThinkObj.name}` : "";
     els.pillModel.textContent = modelText + thinkShort;
-    els.pillMode.textContent = activeModeObj ? activeModeObj.name : currentMode;
+    const isTurboActive = state.turboMode && currentMode !== "plan";
+    els.pillMode.textContent = isTurboActive
+      ? "⚡ Turbo"
+      : activeModeObj
+      ? activeModeObj.name
+      : currentMode;
+    els.pillMode.classList.toggle("turbo", isTurboActive);
   }
 
   function populateSelect(selectEl, options, currentValue) {
@@ -903,17 +916,29 @@
     }
     for (let idx = 0; idx < state.timeline.length; idx++) {
       const item = state.timeline[idx];
+
+      // Group multi-step operation sequences (including interspersed reasoning thoughts)
+      // whenever a contiguous run of thought/tool_call items contains 2+ tool calls.
+      if (item.type === "tool_call" || item.type === "thought") {
+        let end = idx;
+        let toolCount = item.type === "tool_call" ? 1 : 0;
+        while (
+          end + 1 < state.timeline.length &&
+          (state.timeline[end + 1].type === "tool_call" || state.timeline[end + 1].type === "thought")
+        ) {
+          end += 1;
+          if (state.timeline[end].type === "tool_call") toolCount += 1;
+        }
+        if (toolCount >= 2) {
+          const run = state.timeline.slice(idx, end + 1);
+          frag.appendChild(renderToolGroup(run, idx, openKeys));
+          idx = end;
+          continue;
+        }
+      }
+
       if (item.type === "tool_call") {
-        const group = [item];
-        while (idx + 1 < state.timeline.length && state.timeline[idx + 1].type === "tool_call") {
-          idx += 1;
-          group.push(state.timeline[idx]);
-        }
-        if (group.length === 1) {
-          frag.appendChild(renderToolCard(group[0], openKeys));
-        } else {
-          frag.appendChild(renderToolGroup(group, openKeys));
-        }
+        frag.appendChild(renderToolCard(item, openKeys));
         continue;
       }
 
@@ -963,19 +988,20 @@
     els.timeline.appendChild(frag);
   }
 
-  function renderToolGroup(items, openKeys) {
-    const first = items[0];
-    const key = "tool-group-" + (first.toolCallId || first.title || items.length);
+  function renderToolGroup(items, baseIdx, openKeys) {
+    const toolItems = items.filter((it) => it.type === "tool_call");
+    const firstTool = toolItems[0] || items[0];
+    const key = "tool-group-" + (firstTool.toolCallId || firstTool.title || baseIdx);
     const details = document.createElement("details");
     details.className = "tool-group";
     details.setAttribute("data-key", key);
     if (openKeys.has(key)) details.open = true;
 
-    const hasFailed = items.some((tc) => tc.status === "failed");
-    const activeItem = [...items].reverse().find(
+    const hasFailed = toolItems.some((tc) => tc.status === "failed");
+    const activeItem = [...toolItems].reverse().find(
       (tc) => tc.status === "in_progress" || tc.status === "pending"
     );
-    const completedCount = items.filter((tc) => tc.status === "completed").length;
+    const completedCount = toolItems.filter((tc) => tc.status === "completed").length;
     const aggStatus = activeItem ? "in_progress" : hasFailed ? "failed" : "completed";
 
     const sum = document.createElement("summary");
@@ -988,17 +1014,21 @@
       title.textContent = summarizeToolTitle(activeItem);
     } else {
       const names = [];
-      items.forEach((tc) => {
+      toolItems.forEach((tc) => {
         const label = tc.name || tc.kind || "tool";
         if (!names.includes(label)) names.push(label);
       });
       const preview = names.slice(0, 3).join(", ") + (names.length > 3 ? "…" : "");
-      title.textContent = preview ? `${items.length} operations · ${preview}` : `${items.length} operations`;
+      title.textContent = preview
+        ? `${toolItems.length} operations · ${preview}`
+        : `${toolItems.length} operations`;
     }
 
     const badge = document.createElement("span");
     badge.className = "tool-badge";
-    badge.textContent = activeItem ? `${completedCount}/${items.length} ops` : `${items.length} ops`;
+    badge.textContent = activeItem
+      ? `${completedCount}/${toolItems.length} ops`
+      : `${toolItems.length} ops`;
 
     const chev = document.createElement("span");
     chev.className = "tool-group-chevron";
@@ -1009,8 +1039,23 @@
 
     const list = document.createElement("div");
     list.className = "tool-group-list";
-    items.forEach((tc) => {
-      list.appendChild(renderToolCard(tc, openKeys));
+    items.forEach((entry, offset) => {
+      if (entry.type === "tool_call") {
+        list.appendChild(renderToolCard(entry, openKeys));
+      } else if (entry.type === "thought") {
+        const tKey = "thought-" + (baseIdx + offset);
+        const tDetails = document.createElement("details");
+        tDetails.className = "thought-card";
+        tDetails.setAttribute("data-key", tKey);
+        if (openKeys.has(tKey)) tDetails.open = true;
+        const tSum = document.createElement("summary");
+        tSum.textContent = "💭 Reasoning";
+        const tBody = document.createElement("div");
+        tBody.className = "thought-body";
+        tBody.textContent = entry.text || "";
+        tDetails.append(tSum, tBody);
+        list.appendChild(tDetails);
+      }
     });
     details.appendChild(list);
     return details;
