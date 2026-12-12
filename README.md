@@ -24,6 +24,27 @@ Instead of wrapping a terminal emulator as the primary interface, it connects di
 
 ---
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="./docs/images/chat-stream.png" alt="Mobile Chat View with Steps, Grouped Operations, and File Badges" width="240" /><br />
+      <sub><strong>Live Chat &amp; Steps</strong><br />Steps progress card, grouped ops, file badges &amp; YAML blocks</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/images/drawer-sessions.png" alt="Conversations Drawer with Pin, Rename, Status Badges, and Collapsible Panels" width="240" /><br />
+      <sub><strong>Conversations Drawer</strong><br />Pin, rename, delete, live status badges &amp; collapsible panels</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="./docs/images/slash-usage.png" alt="Live Quota and Usage Modal via /usage" width="240" /><br />
+      <sub><strong>Native <code>/usage</code> Quota</strong><br />Real-time Gemini &amp; Claude/GPT limits with zero LLM tokens</sub>
+    </td>
+  </tr>
+</table>
+
+---
+
 ## What's Supported
 
 ### Mobile-First Chat & Rich Streaming
@@ -32,13 +53,17 @@ Instead of wrapping a terminal emulator as the primary interface, it connects di
 - **Structured agent timeline**:
   - **Live Steps checklist cards**: `update_steps` calls render as an in-place **Steps** card per turn with progress count (`3/3 ✓`) and progress bar.
   - **Grouped multi-step operations**: Consecutive tool calls (including interspersed reasoning thoughts) collapse into a single expandable **`.tool-group`** box with aggregate status and live ops counter.
+  - **Live background activity pills**: Shows dedicated `⏱️` timer countdowns, `🤖` subagent pills, and `⚙️` background command indicators while waiting on async tasks.
+  - **Tappable `ask_question` quick replies**: Unanswered multiple-choice prompts render one-tap option buttons right in chat.
   - **Inline file diffs & collapsible reasoning**: Clean `+`/`-` diff blocks and expandable reasoning cards.
+- **Mid-turn follow-up queueing**: Type and queue follow-up messages (with optional images) while the agent is still processing — shown in a compact `⏳ Queued` bar with `×` cancel and auto-dispatched as soon as the current turn finishes.
 - **Photo & screenshot attachments**: Upload up to 4 images directly from your phone camera/gallery.
 
 ### Session Management & Controls
-- **Conversation switcher**: Search, resume, and delete saved conversations (2-tap inline confirmation via `agy conversations clean --yes <id>`).
+- **Full conversation drawer**: Search, resume, **📌 Pin / Unpin**, **✏️ Rename** (inline, persisted in `/data/session_meta.json`), and **Delete** (2-tap inline confirmation via `agy conversations clean --yes <id>`) — with collapsible **Session Controls** and **Tools & Settings** panels to maximize list space.
+- **Non-blocking background sessions & live badges**: Switching away from and back to a running conversation keeps it working uninterrupted in the background without cancellation, displaying **`● Needs input`** (amber), **`● Working`** (cyan), and **`● Ready`** (green) badges in the drawer and on the **☰** button.
 - **Large-conversation safe loading**: Automatically truncates oversized historical tool outputs (8 KB/field), caps initial `state_sync` frames safely under HA Ingress's ~4 MiB WebSocket limit, and provides on-demand **"Load earlier messages"** pagination while keeping the full session loaded in Antigravity's model context.
-- **Live session controls**: Switch **Model**, **Thinking Level**, and **Execution Mode** (`Default`, `Accept Edits`, `Auto`, **`⚡ Turbo`**, `Plan`), and monitor context window usage.
+- **Live session controls**: Switch **Model**, **Thinking Level**, and **Execution Mode** (`Default`, `Accept Edits`, `Plan`, plus opt-in **`⚡ Turbo`**), and monitor context window usage.
 - **Interactive approval cards**: One-tap **Allow Once / Always Allow / Deny** permission cards that survive phone sleep and WebSocket reconnects.
 
 ### Slash Menus & Keyboard Navigation
@@ -115,6 +140,8 @@ python3 -m unittest discover -s tests -v
 
 ---
 
-## License
+## License & Disclaimer
 
 Released under the [MIT License](./LICENSE).
+
+> *Antigravity Mobile for Home Assistant is an unofficial, independent community project and is not affiliated with, endorsed by, or sponsored by Google or Home Assistant / Nabu Casa.*
