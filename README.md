@@ -22,6 +22,9 @@
 
 Instead of wrapping a terminal emulator as the primary interface, it connects directly to `agy acp` over JSON-RPC stdio and streams everything to a fast, zero-dependency Ingress Web UI (with an optional fallback Terminal tab when you want raw shell access).
 
+- **Prebuilt multi-arch images (`amd64` & `aarch64`)**: Published via GitHub Container Registry (GHCR) so installation and updates complete in seconds on x86-64, Raspberry Pi, and Home Assistant Green/Yellow without local Docker builds.
+- **Safe defaults & transparent permissions**: Starts in interactive approval mode (`allow_turbo_mode: false`), serves strictly through Home Assistant Ingress with no exposed host ports, and backs up YAML files before edits.
+
 ---
 
 ## Screenshots
@@ -82,9 +85,23 @@ Instead of wrapping a terminal emulator as the primary interface, it connects di
 
 ---
 
+## Security & Permissions (At a Glance)
+
+Because an AI agent inside Home Assistant deserves clear boundaries upfront:
+
+- **Interactive approvals by default**: Ships in `execution_mode: default` with **`allow_turbo_mode: false`**. Every command and file edit prompts for approval until you explicitly switch modes or opt in to Turbo mode (`--dangerously-skip-permissions`) in the app's Configuration tab.
+- **Ingress-only, zero exposed ports**: Both the chat UI and optional `ttyd` terminal run exclusively behind Home Assistant Ingress (`ingress: true`) using Home Assistant's own authentication — no LAN ports are opened.
+- **Automatic backups & YAML guardrails**: Pre-edit YAML backups are saved to `/data/backups/` (`auto_backup_before_edit: true`) with safety validation hooks enabled by default (`enable_safety_hooks: true`). Built-in rules forbid printing `secrets.yaml` values or directly modifying `.storage/` or the SQLite recorder database.
+- **Transparent Home Assistant permissions**: Requests `homeassistant_api: true`, `hassio_api: true` (`hassio_role: manager`), and `/homeassistant` (`rw`), `/share` (`rw`), `/backup` (`rw`), `/addon_config` (`rw`), and `/ssl` (`ro`) so `ha` and `ha-api` can query entities, validate configs, create backups, and hot-reload automations.
+- **Nested `sbox` note**: Home Assistant OS's Docker AppArmor/seccomp profile blocks nested Linux user namespaces used by `agy`'s internal `sbox` helper, so Antigravity Mobile sets `"enableTerminalSandbox": false` on startup. Container-level isolation remains enforced by Home Assistant Supervisor.
+
+---
+
 ## Installation
 
-### Option A — One-Click Add Repository (Recommended)
+### One-Click Add Repository (Recommended)
+Prebuilt container images for **`amd64`** and **`aarch64`** are published to **GitHub Container Registry (GHCR)**, so installation and updates take seconds without building locally.
+
 Click the **Add Repository** badge at the top of this README, or manually add this repository in Home Assistant:
 1. Go to **Settings → Apps (Add-ons) → App Store → ⋮ → Repositories**.
 2. Add:
@@ -92,9 +109,6 @@ Click the **Add Repository** badge at the top of this README, or manually add th
    https://github.com/BarYamin/antigravity-mobile-addon
    ```
 3. Install **Antigravity Mobile**, enable **Show in sidebar**, and click **Start**.
-
-> **Installing from a private fork?** Home Assistant Supervisor accepts a read-only Fine-Grained GitHub PAT (`Contents: Read-only`) embedded in the repository URL:
-> `https://<USERNAME>:<PAT>@github.com/<USERNAME>/<REPO>.git`
 
 ### First-Time Sign-In
 1. Open **Antigravity** from your Home Assistant sidebar.
@@ -119,16 +133,12 @@ Click the **Add Repository** badge at the top of this README, or manually add th
 
 ---
 
-## Known Limitations & Security Notes
+## Known Limitations
 
-- **Google account / API key required**: Requires a Google account with Google Antigravity access or a `GEMINI_API_KEY`. The `agy` CLI is downloaded from `antigravity.google` during image build and startup.
-- **Supported architectures**: `amd64` and `aarch64` only (`armv7`/`armhf`/`i386` are not supported by upstream `agy`).
-- **Nested `sbox` terminal sandbox disabled in Docker**: Home Assistant OS's Docker AppArmor/seccomp profile blocks nested Linux user namespaces used by `agy`'s internal `sbox` helper. Antigravity Mobile sets `"enableTerminalSandbox": false` on startup so commands run reliably inside the Home Assistant container without Unix socket resets.
-- **`turbo` mode is opt-in**: Disabled by default (`allow_turbo_mode: false`). Only when you explicitly enable `allow_turbo_mode: true` in Home Assistant app Configuration does **`⚡ Turbo`** (`--dangerously-skip-permissions`) become available in the Mode dropdown and startup config. Keep it off (or use `default` / `accept-edits`) if you prefer interactive approval cards.
+- **Google account / API key required**: Requires a Google account with Google Antigravity access or a `GEMINI_API_KEY`. The `agy` CLI is bundled in the prebuilt image and optionally checked for updates on startup (`agy_auto_update`).
+- **Supported architectures**: Prebuilt GHCR images are provided for `amd64` and `aarch64` (`armv7`/`armhf`/`i386` are not supported by upstream `agy`).
 - **Conversation deletion only (no archiving)**: `agy acp` and `agy` CLI do not expose a native archive command; removing a conversation in the drawer permanently deletes it via `agy conversations clean --yes <id>`.
 - **Large conversation windowing**: Initial load windows timelines to ≤80 items / ~900 KB (with 8 KB field truncation) to stay safely below HA Ingress's ~4 MiB WebSocket frame limit. Use **"Load earlier messages"** at the top of the chat to page backward; Antigravity's model context still holds the full conversation.
-- **Privileged HA access**: Uses `homeassistant_api: true`, `hassio_api: true` (`hassio_role: manager`), and `/homeassistant` read/write access to manage your configuration and call HA APIs. Built-in guardrails protect `secrets.yaml`, `.storage/`, and the recorder database.
-- **Local image build**: Home Assistant builds the Docker image locally on first install/update (1–3 minutes).
 
 ---
 

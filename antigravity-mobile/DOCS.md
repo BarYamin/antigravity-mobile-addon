@@ -2,6 +2,17 @@
 
 **Antigravity Mobile** embeds a mobile-first chat interface for Google Antigravity (`agy`) directly inside Home Assistant Ingress, powered by the **Agent Client Protocol (`agy acp`)**.
 
+Prebuilt multi-architecture Docker images (**`amd64`** & **`aarch64`**) are published to **GitHub Container Registry (GHCR)** for fast installation and updates without local builds.
+
+---
+
+## Security & Permissions (At a Glance)
+
+- **Safe defaults**: Starts in `execution_mode: default` with **`allow_turbo_mode: false`** — every command and file edit asks for approval unless you explicitly opt in to Turbo mode (`--dangerously-skip-permissions`) in Configuration.
+- **Ingress-only, zero exposed ports**: Both the chat UI and optional `ttyd` terminal are served strictly behind Home Assistant Ingress (`ingress: true`) using Home Assistant authentication. No host ports are opened on your network.
+- **Automatic backups & guardrails**: Pre-edit YAML backups are saved to `/data/backups/` (`auto_backup_before_edit: true`) with safety hooks enabled (`enable_safety_hooks: true`). Built-in rules forbid printing `secrets.yaml` values or directly editing `.storage/` or the SQLite recorder database.
+- **Home Assistant permissions**: Requests `homeassistant_api: true`, `hassio_api: true` (`hassio_role: manager`), and mounts `homeassistant_config:rw` (`/homeassistant`), `share:rw`, `backup:rw`, `app_config:rw`, and `ssl:ro` so `ha` and `ha-api` can inspect entities, validate configs, create backups, and hot-reload automations.
+
 ---
 
 ## First-Time Setup & Sign-In
@@ -83,24 +94,13 @@ All skills and workflows advertised by `agy acp` (such as `/compact`, `/plan`, `
 
 ---
 
-## Permissions & Security Notes
-
-This app requests the following Home Assistant permissions so the AI agent can assist with your live smart home:
-- **`homeassistant_api: true`** & **`hassio_api: true` (`hassio_role: manager`)**: Required for `ha-api` (entity lookups, service calls, config validation, reloads, filtered error logs) and the `ha` Supervisor CLI.
-- **Directory mounts**: `homeassistant_config:rw` (`/homeassistant`), `share:rw`, `backup:rw`, `app_config:rw`, and `ssl:ro`.
-- **Guardrails**: Built-in Home Assistant rules forbid printing or exposing `secrets.yaml` values or directly modifying `.storage/` or the SQLite recorder database, and automatic pre-edit backups are saved to `/data/backups/`.
-- **`turbo` mode caution**: Only enable `execution_mode: turbo` if you trust autonomous execution within your Home Assistant configuration container; otherwise use `default` or `accept-edits` for interactive approval cards.
-
----
-
 ## Known Limitations
 
-- **Google Antigravity account required**: Requires a Google account with Antigravity access or a `GEMINI_API_KEY`. The `agy` CLI binary is fetched from `antigravity.google` during build/startup.
-- **Architectures**: Supports `amd64` and `aarch64` only (32-bit `armv7`/`armhf`/`i386` are not supported by the upstream Antigravity CLI).
+- **Google Antigravity account required**: Requires a Google account with Antigravity access or a `GEMINI_API_KEY`. The `agy` CLI binary is bundled in the prebuilt GHCR image and optionally checked for updates on startup (`agy_auto_update`).
+- **Architectures**: Prebuilt GHCR images are provided for `amd64` and `aarch64` only (32-bit `armv7`/`armhf`/`i386` are not supported by the upstream Antigravity CLI).
 - **No nested `sbox` sandbox**: Home Assistant OS's Docker AppArmor/seccomp profile restricts nested Linux user namespaces (`CLONE_NEWUSER`), so `enableTerminalSandbox` is automatically set to `false` in `/data/.gemini/antigravity-cli/settings.json`. Container-level isolation is still enforced by Home Assistant Supervisor.
 - **Delete only (no Archive)**: The conversation switcher supports permanent deletion via `agy conversations clean --yes <id>`. Neither `agy acp` nor `agy` CLI exposes a native archive operation.
 - **Large conversation windowing**: To stay safely below Home Assistant Ingress's ~4 MiB WebSocket frame limit and keep mobile WebViews responsive, initial sync caps tool outputs to 8 KB per field and loads the latest ~80 items / 900 KB first. Older history can be loaded on demand with **"Load earlier messages"**, and Antigravity's model context still retains the full session.
-- **Local Docker build on first install**: Until prebuilt container images are published to GHCR, Home Assistant builds the image locally during installation/updates (typically 1–3 minutes).
 
 ---
 
