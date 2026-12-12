@@ -1,39 +1,119 @@
-# Antigravity Mobile for Home Assistant
+<p align="center">
+  <img src="./antigravity-mobile/logo.png" alt="Antigravity Mobile for Home Assistant" width="520" />
+</p>
 
-A standalone Home Assistant add-on that provides a **mobile-first native chat Web UI** inside Home Assistant Ingress (Companion App & browser) powered directly by Google Antigravity's **Agent Client Protocol (`agy acp`)**, with a hidden/toggleable **Terminal tab** for Google OAuth sign-in and raw shell access.
+<h1 align="center">Antigravity Mobile for Home Assistant</h1>
 
-## Features
-- **Mobile-first Ingress UI** (`100dvh` layout, iOS/Android safe-area insets, zero external CDN dependencies, auto dark/light theme matching HA)
-- **Native ACP streaming**: rendered Markdown with copyable code blocks, collapsible Reasoning pills, compact Tool Call cards & inline file diffs
-- **Interactive Permission Cards**: one-tap **Allow Once / Always Allow / Deny** approvals that survive phone sleep/reconnects
-- **Conversation Switcher & Controls**: resume any saved conversation (`session/list` + `session/load`), switch Model, Thinking Level, and Execution Mode (`Default`, `Accept Edits`, `Auto`, `Plan`), and monitor context window usage
-- **Photo Attachments & Slash Commands**: attach screenshots/photos from your phone and browse live `/` commands + HA quick-action chips
-- **Toggleable Terminal Tab**: internal `ttyd` proxied under `./terminal/` for first-time `agy` Google OAuth login or raw shell debugging
-- **Home Assistant Harness included**: `ha` CLI, `ha-api`, YAML safety backups, and HA skills/rules
+<p align="center">
+  A mobile-first native chat Web UI for <strong>Google Antigravity (<code>agy</code>)</strong> inside Home Assistant Ingress, powered by the <strong>Agent Client Protocol (<code>agy acp</code>)</strong>.
+</p>
+
+<p align="center">
+  <a href="https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FBarYamin%2Fantigravity-mobile-addon" target="_blank">
+    <img src="https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg" alt="Open your Home Assistant instance and show the add add-on repository dialog with a specific repository URL pre-filled." />
+  </a>
+</p>
+
+---
+
+## Overview
+
+**Antigravity Mobile** brings Google's autonomous AI coding and smart-home agent directly into the **Home Assistant sidebar** and **iOS / Android Companion App** — without squinting at a tiny mobile terminal.
+
+Instead of wrapping a terminal emulator as the primary interface, it connects directly to `agy acp` over JSON-RPC stdio and streams everything to a fast, zero-dependency Ingress Web UI (with an optional fallback Terminal tab when you want raw shell access).
+
+---
+
+## What's Supported
+
+### Mobile-First Chat & Rich Streaming
+- **Native Ingress Web UI**: `100dvh` mobile viewport layout, iOS/Android safe-area insets, zero external CDN dependencies, automatic dark/light theme, and automatic `?v=<hash>` static asset cache-busting.
+- **Full Markdown rendering**: Headings, tables, blockquotes, horizontal rules, copyable code blocks, and tap-to-copy **`file://` path badges** (`📄 config.yaml`).
+- **Structured agent timeline**:
+  - **Live Steps checklist cards**: `update_steps` calls render as an in-place **Steps** card per turn with progress count (`3/3 ✓`) and progress bar.
+  - **Grouped multi-step operations**: Consecutive tool calls (including interspersed reasoning thoughts) collapse into a single expandable **`.tool-group`** box with aggregate status and live ops counter.
+  - **Inline file diffs & collapsible reasoning**: Clean `+`/`-` diff blocks and expandable reasoning cards.
+- **Photo & screenshot attachments**: Upload up to 4 images directly from your phone camera/gallery.
+
+### Session Management & Controls
+- **Conversation switcher**: Search, resume, and delete saved conversations (2-tap inline confirmation via `agy conversations clean --yes <id>`).
+- **Large-conversation safe loading**: Automatically truncates oversized historical tool outputs (8 KB/field), caps initial `state_sync` frames safely under HA Ingress's ~4 MiB WebSocket limit, and provides on-demand **"Load earlier messages"** pagination while keeping the full session loaded in Antigravity's model context.
+- **Live session controls**: Switch **Model**, **Thinking Level**, and **Execution Mode** (`Default`, `Accept Edits`, `Auto`, **`⚡ Turbo`**, `Plan`), and monitor context window usage.
+- **Interactive approval cards**: One-tap **Allow Once / Always Allow / Deny** permission cards that survive phone sleep and WebSocket reconnects.
+
+### Slash Menus & Keyboard Navigation
+- **Full `/` command menu** combining built-in client menus, native `agy` CLI commands, all ACP skills/workflows (`/compact`, `/plan`, `/goal`, `/grill-me`, `/boost`, `/swarm`, `/ha-*`), and HA shortcuts (`/status`, `/debug`, `/reload`, `/toggle`).
+- **Zero-token local menus**:
+  - **`/usage`** — Live Quota & Usage modal with progress bars and reset countdowns for Gemini + Claude/GPT limits (`agy usage --json`).
+  - **`/mcp`**, **`/plugins`**, **`/changelog`**, **`/help`** — Instant scrollable info sheets.
+  - **`/model`**, **`/mode`**, **`/conversations`**, **`/new`**, **`/clear`**, **`/terminal`**, **`/restart`** — Direct UI actions.
+- **Full keyboard support**: `↑`/`↓` to navigate the `/` menu, `Enter` to run/insert, `Tab` to autocomplete, and `Esc` to close popovers, modals, or the drawer.
+
+### Built-In Home Assistant Smart-Home Harness
+- Pre-installed **`ha`** Supervisor CLI, optimized **`ha-api`** REST helper, **`yq`**, **`jq`**, **`yamllint`**, and **`ripgrep`**.
+- Automatic live entity cache (`/tmp/ha_entity_cache.tsv`) to minimize token burn.
+- Pre-loaded HA skills (automations, Lovelace dashboards, device control, diagnostics, helpers, notifications) and YAML pre-edit backup hooks (`/data/backups/`).
+- Built-in **Google OAuth sign-in modal** (or `GEMINI_API_KEY`) persisted in `/data/.gemini`, plus an optional toggleable `ttyd` **Terminal** tab.
+
+---
 
 ## Installation
 
-### Option A — Local Add-on (Fastest, no GitHub needed)
-From your **Advanced SSH & Web Terminal** add-on (which has access to `/addons`):
-```bash
-cp -r /share/antigravity-mobile-addon/antigravity-mobile /addons/antigravity-mobile
-```
-Then in Home Assistant:
-1. Go to **Settings → Add-ons → Add-on Store**
-2. Tap **⋮ (top right) → Check for updates** (or reload)
-3. Find **Antigravity Mobile** under **Local add-ons**, install, and start it
-4. Enable **Show in sidebar** and open it from the HA Companion App!
+### Option A — One-Click Add Repository (Recommended)
+Click the **Add Repository** badge at the top of this README, or manually add this repository in Home Assistant:
+1. Go to **Settings → Apps (Add-ons) → App Store → ⋮ → Repositories**.
+2. Add:
+   ```text
+   https://github.com/BarYamin/antigravity-mobile-addon
+   ```
+3. Install **Antigravity Mobile**, enable **Show in sidebar**, and click **Start**.
 
-### Option B — Custom GitHub Add-on Repository
-Push `/share/antigravity-mobile-addon` to a new GitHub repository, then add that repo URL under **Settings → Add-ons → Add-on Store → ⋮ → Repositories**.
+> **Installing from a private fork?** Home Assistant Supervisor accepts a read-only Fine-Grained GitHub PAT (`Contents: Read-only`) embedded in the repository URL:
+> `https://<USERNAME>:<PAT>@github.com/<USERNAME>/<REPO>.git`
 
-## First-Time Sign-In
-1. Open **Antigravity** in Home Assistant
-2. Tap **Sign in with Google** on the top banner (or open the menu ☰ → **Sign In**)
-3. Tap **Open Google Sign-In ↗** (or **Copy Sign-In Link** to open it in Safari/Chrome)
-4. After authorizing, copy the authorization code (or full callback URL), paste it into Step 2, and tap **Complete Sign-In** — your credentials persist in `/data/.gemini` and the chat reconnects automatically!
+### First-Time Sign-In
+1. Open **Antigravity** from your Home Assistant sidebar.
+2. Tap **Sign in with Google** (or open **☰ → Sign In**).
+3. Tap **Open Google Sign-In ↗** (or **Copy Sign-In Link**), sign in with your Google account, paste the returned authorization code (or full callback URL) into Step 2, and tap **Complete Sign-In**.
+4. Alternatively, configure `gemini_api_key` in the app's **Configuration** tab and restart.
+
+---
+
+## Configuration
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `agy_auto_update` | `true` | Background check for `agy` CLI updates on startup |
+| `working_directory` | `/homeassistant` | Default agent workspace directory |
+| `execution_mode` | `default` | `default`, `accept-edits`, `auto`, `turbo` (`--dangerously-skip-permissions`), or `plan` |
+| `enable_safety_hooks` | `true` | Enables pre-edit YAML backup and post-edit validation hooks |
+| `auto_backup_before_edit` | `true` | Saves timestamped YAML backups under `/data/backups/` |
+| `enable_terminal_tab` | `true` | Enables the internal fallback `ttyd` terminal tab |
+| `gemini_api_key` | `""` | Optional Gemini API key (leave empty for Google OAuth) |
+
+---
+
+## Known Limitations & Security Notes
+
+- **Google account / API key required**: Requires a Google account with Google Antigravity access or a `GEMINI_API_KEY`. The `agy` CLI is downloaded from `antigravity.google` during image build and startup.
+- **Supported architectures**: `amd64` and `aarch64` only (`armv7`/`armhf`/`i386` are not supported by upstream `agy`).
+- **Nested `sbox` terminal sandbox disabled in Docker**: Home Assistant OS's Docker AppArmor/seccomp profile blocks nested Linux user namespaces used by `agy`'s internal `sbox` helper. Antigravity Mobile sets `"enableTerminalSandbox": false` on startup so commands run reliably inside the Home Assistant container without Unix socket resets.
+- **`turbo` mode privileges**: Setting `execution_mode: turbo` passes `--dangerously-skip-permissions` to `agy acp` for zero-prompt execution. Use `default` or `accept-edits` if you prefer per-command approval cards.
+- **Conversation deletion only (no archiving)**: `agy acp` and `agy` CLI do not expose a native archive command; removing a conversation in the drawer permanently deletes it via `agy conversations clean --yes <id>`.
+- **Large conversation windowing**: Initial load windows timelines to ≤80 items / ~900 KB (with 8 KB field truncation) to stay safely below HA Ingress's ~4 MiB WebSocket frame limit. Use **"Load earlier messages"** at the top of the chat to page backward; Antigravity's model context still holds the full conversation.
+- **Privileged HA access**: Uses `homeassistant_api: true`, `hassio_api: true` (`hassio_role: manager`), and `/homeassistant` read/write access to manage your configuration and call HA APIs. Built-in guardrails protect `secrets.yaml`, `.storage/`, and the recorder database.
+- **Local image build**: Home Assistant builds the Docker image locally on first install/update (1–3 minutes).
+
+---
 
 ## Development & Tests
+
 ```bash
 python3 -m unittest discover -s tests -v
 ```
+
+---
+
+## License
+
+Released under the [MIT License](./LICENSE).

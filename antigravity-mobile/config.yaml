@@ -1,6 +1,7 @@
 name: Antigravity Mobile
-version: "1.0.6"
+version: "1.0.7"
 slug: antigravity_mobile
+url: "https://github.com/BarYamin/antigravity-mobile-addon"
 description: "Mobile-first native chat Web UI for Google Antigravity in Home Assistant Ingress, powered by ACP with an optional Terminal tab fallback."
 arch:
   - aarch64

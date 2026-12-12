@@ -1,0 +1,36 @@
+# Changelog
+
+All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
+
+## 1.0.7
+- Added Home Assistant App Store branding (`icon.png` and `logo.png`)
+- Added complete publication documentation (`README.md`, `DOCS.md`, `CHANGELOG.md`, `LICENSE`)
+- Added repository `url` metadata in `config.yaml` and packaging tests for branding/docs
+
+## 1.0.6
+- Added built-in client slash commands: `/usage` (live quota modal via `agy usage --json`), `/model`, `/mode`, `/conversations`, `/new`, `/clear`, `/mcp`, `/plugins`, `/changelog`, `/terminal`, `/restart`, and `/help`
+- Removed the 12-item cap on the `/` slash command popover so all ACP skills and HA shortcuts are browseable
+- Added full keyboard navigation (`↑`/`↓`, `Enter`, `Tab`, `Esc`) for slash menus, modals, and the drawer
+- Added automatic content-hash (`?v=<hash>`) cache-busting and `Cache-Control: no-cache` headers for static frontend assets
+
+## 1.0.5
+- Intercepted `update_steps` tool calls (live and on session reload) and rendered them as an in-place **Steps** checklist card per turn with progress count and progress bar
+
+## 1.0.4
+- Grouped multi-step tool operations across interspersed reasoning thoughts into a single collapsible `.tool-group` box
+- Added **`⚡ Turbo`** visual indicator in the top header pill and Mode dropdown when `--dangerously-skip-permissions` is active
+
+## 1.0.3
+- Fixed WebSocket disconnects (`ConnectionResetError`) when loading large (50–100+ MB) migrated CLI conversations by truncating oversized tool outputs, capping initial `state_sync` frames safely under HA Ingress's 4 MiB limit, and adding on-demand **"Load earlier messages"** pagination
+- Rendered `[label](file:///path)` Markdown links as tap-to-copy styled file badges, protected inline code spans from link/emphasis mangling, and added `<hr>` support
+- Disabled nested `sbox` terminal sandboxing inside the HA Docker container (`enableTerminalSandbox: false`) to prevent Unix socket resets under HA OS AppArmor/seccomp
+- Added **`turbo`** execution mode (`agy acp --dangerously-skip-permissions`) for zero-prompt container execution
+
+## 1.0.2
+- Added native conversation deletion (`agy conversations clean --yes <id>`) in the slide-out drawer with mobile-friendly inline 2-tap confirmation
+
+## 1.0.1
+- Added native in-app Google OAuth sign-in modal so first-time authentication works directly from the mobile chat UI without needing the terminal
+
+## 1.0.0
+- Initial release of Antigravity Mobile for Home Assistant (ACP WebSocket bridge, mobile-first Ingress UI, toggleable `ttyd` Terminal fallback, and Home Assistant smart-home harness)

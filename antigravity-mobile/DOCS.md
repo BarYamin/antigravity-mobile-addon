@@ -1,0 +1,97 @@
+# Antigravity Mobile — Documentation
+
+**Antigravity Mobile** embeds a mobile-first chat interface for Google Antigravity (`agy`) directly inside Home Assistant Ingress, powered by the **Agent Client Protocol (`agy acp`)**.
+
+---
+
+## First-Time Setup & Sign-In
+
+1. Install and start **Antigravity Mobile** from the Home Assistant App Store.
+2. Enable **Show in sidebar** and open **Antigravity** from your Home Assistant sidebar or Companion App.
+3. Choose an authentication method:
+   - **Option A — Interactive Google Account / Google AI Subscription (Recommended):**
+     1. Tap **Sign in with Google** on the top banner (or open **☰ → Sign In**).
+     2. Tap **Open Google Sign-In ↗** (or **Copy Sign-In Link** to open in Safari/Chrome).
+     3. Authorize with your Google account, copy the authorization code (or full callback URL), paste it into Step 2, and tap **Complete Sign-In**.
+     4. Credentials persist in `/data/.gemini` across app restarts and updates.
+   - **Option B — Gemini API Key:**
+     1. Paste your key into the `gemini_api_key` field under the **Configuration** tab.
+     2. Save and restart the app.
+
+---
+
+## Configuration Options
+
+| Option | Type | Default | Description |
+| --- | --- | --- | --- |
+| `agy_auto_update` | `bool` | `true` | Checks for Antigravity CLI (`agy`) updates in the background when the app starts. |
+| `working_directory` | `str` | `/homeassistant` | Default workspace directory opened by the Antigravity agent. |
+| `execution_mode` | `list` | `default` | Initial approval mode for new sessions: `default`, `accept-edits`, `auto`, `turbo`, or `plan`. |
+| `enable_safety_hooks` | `bool` | `true` | Enables Home Assistant YAML safety & validation hooks (backs up YAML before edits and runs checks afterward). |
+| `auto_backup_before_edit` | `bool` | `true` | Saves timestamped copies of edited YAML files to `/data/backups/`. |
+| `enable_terminal_tab` | `bool` | `true` | Runs an internal `ttyd` web terminal proxied inside the UI (accessible via **☰ → Terminal** or `/terminal`). |
+| `gemini_api_key` | `password` | `""` | Optional Gemini API key. Leave blank to use interactive Google OAuth sign-in. |
+
+### Execution Modes Explained
+- **`default`**: Prompts for approval before running commands or editing files.
+- **`accept-edits`**: Automatically approves file edits inside the workspace while still asking before shell commands.
+- **`auto`**: Uses `agy`'s built-in auto mode (note: `agy` automatically enables nested sandboxing in `auto`, which is restricted inside HA OS containers — prefer `turbo` for zero-prompt container execution).
+- **`turbo`**: Launches `agy acp --dangerously-skip-permissions` with nested `sbox` disabled (`enableTerminalSandbox: false`), providing smooth zero-prompt execution inside the Home Assistant container. Displays **`⚡ Turbo`** in the top bar.
+- **`plan`**: Read-only planning mode before making any changes.
+
+---
+
+## Slash Commands & Keyboard Shortcuts
+
+Type `/` (or tap the **`/`** button next to the composer) to open the searchable command menu:
+
+### Built-In Client & CLI Menus (Zero LLM Tokens)
+- **`/usage`** — Opens the live Quota & Usage modal with progress bars and reset timers (powered by `agy usage --json`).
+- **`/model`** — Opens the drawer and focuses the Model & Thinking Level selector.
+- **`/mode`** — Opens the drawer and focuses the Execution Mode selector.
+- **`/conversations`** — Opens the drawer and focuses the conversation search/switcher.
+- **`/new`** / **`/clear`** — Starts a fresh conversation.
+- **`/mcp`** — Lists configured MCP servers (`agy mcp list`).
+- **`/plugins`** — Lists installed Antigravity plugins (`agy plugin list`).
+- **`/changelog`** — Displays Antigravity CLI release notes.
+- **`/terminal`** — Switches to the fallback Terminal shell view.
+- **`/restart`** — Restarts the `agy acp` subprocess cleanly.
+- **`/help`** — Lists all available commands and keyboard shortcuts.
+
+### ACP Skills & Home Assistant Shortcuts
+All skills and workflows advertised by `agy acp` (such as `/compact`, `/plan`, `/goal`, `/grill-me`, `/boost`, `/swarm`, `/ha-automations`, `/ha-dashboards`, `/ha-diagnostics`, etc.) plus `/status`, `/debug`, `/reload`, and `/toggle` are available directly in the `/` menu.
+
+### Keyboard Navigation
+- **`↑` / `↓`**: Move selection in the `/` command menu
+- **`Enter`**: Run instant commands immediately or insert prompt commands (sends messages on desktop when menu is closed)
+- **`Tab`**: Autocomplete the selected command
+- **`Esc`**: Close the `/` menu, Usage/Info modal, Login modal, or slide-out drawer
+
+---
+
+## Permissions & Security Notes
+
+This app requests the following Home Assistant permissions so the AI agent can assist with your live smart home:
+- **`homeassistant_api: true`** & **`hassio_api: true` (`hassio_role: manager`)**: Required for `ha-api` (entity lookups, service calls, config validation, reloads, filtered error logs) and the `ha` Supervisor CLI.
+- **Directory mounts**: `homeassistant_config:rw` (`/homeassistant`), `share:rw`, `backup:rw`, `app_config:rw`, and `ssl:ro`.
+- **Guardrails**: Built-in Home Assistant rules forbid printing or exposing `secrets.yaml` values or directly modifying `.storage/` or the SQLite recorder database, and automatic pre-edit backups are saved to `/data/backups/`.
+- **`turbo` mode caution**: Only enable `execution_mode: turbo` if you trust autonomous execution within your Home Assistant configuration container; otherwise use `default` or `accept-edits` for interactive approval cards.
+
+---
+
+## Known Limitations
+
+- **Google Antigravity account required**: Requires a Google account with Antigravity access or a `GEMINI_API_KEY`. The `agy` CLI binary is fetched from `antigravity.google` during build/startup.
+- **Architectures**: Supports `amd64` and `aarch64` only (32-bit `armv7`/`armhf`/`i386` are not supported by the upstream Antigravity CLI).
+- **No nested `sbox` sandbox**: Home Assistant OS's Docker AppArmor/seccomp profile restricts nested Linux user namespaces (`CLONE_NEWUSER`), so `enableTerminalSandbox` is automatically set to `false` in `/data/.gemini/antigravity-cli/settings.json`. Container-level isolation is still enforced by Home Assistant Supervisor.
+- **Delete only (no Archive)**: The conversation switcher supports permanent deletion via `agy conversations clean --yes <id>`. Neither `agy acp` nor `agy` CLI exposes a native archive operation.
+- **Large conversation windowing**: To stay safely below Home Assistant Ingress's ~4 MiB WebSocket frame limit and keep mobile WebViews responsive, initial sync caps tool outputs to 8 KB per field and loads the latest ~80 items / 900 KB first. Older history can be loaded on demand with **"Load earlier messages"**, and Antigravity's model context still retains the full session.
+- **Local Docker build on first install**: Until prebuilt container images are published to GHCR, Home Assistant builds the image locally during installation/updates (typically 1–3 minutes).
+
+---
+
+## Troubleshooting
+
+- **Stuck on old UI after updating**: Versions `1.0.6+` include automatic `?v=<hash>` cache-busting. If upgrading from `1.0.5` or earlier in the HA Companion App, reset the frontend cache once (**Settings → Companion App → Debugging → Reset frontend cache**).
+- **Shell commands failing with `connecting to sandbox server`**: Ensure you are on `v1.0.3+`, switch `execution_mode` from `auto` to `turbo` (or `default`), and restart the app.
+- **Need to re-authenticate**: Open **☰ → Sign In** (or switch to **☰ → Terminal** and run `agy login`).

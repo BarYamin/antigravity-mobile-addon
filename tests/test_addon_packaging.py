@@ -31,6 +31,25 @@ class TestAddonPackaging(unittest.TestCase):
 
         trans = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(trans["configuration"].keys()), set(cfg["options"].keys()))
+        self.assertTrue(str(cfg.get("url", "")).startswith("https://github.com/"))
+
+    def test_publication_docs_and_branding_assets(self) -> None:
+        for path in [
+            ROOT / "README.md",
+            ROOT / "LICENSE",
+            ADDON / "README.md",
+            ADDON / "DOCS.md",
+            ADDON / "CHANGELOG.md",
+        ]:
+            self.assertTrue(path.is_file(), f"Missing {path}")
+            self.assertGreater(path.stat().st_size, 100, f"File too small: {path}")
+
+        png_magic = b"\x89PNG\r\n\x1a\n"
+        for img in [ADDON / "icon.png", ADDON / "logo.png"]:
+            self.assertTrue(img.is_file(), f"Missing branding image: {img}")
+            data = img.read_bytes()
+            self.assertTrue(data.startswith(png_magic), f"Invalid PNG header in {img}")
+            self.assertGreater(len(data), 1024, f"Branding image too small: {img}")
 
     def test_python_files_compile(self) -> None:
         for py_file in (ADDON / "app").glob("*.py"):
