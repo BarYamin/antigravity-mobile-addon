@@ -2,6 +2,9 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.0.13
+- Collapsed **Session Controls** and **Tools & Settings** in the slide-out drawer by default to give much more vertical space to the Conversations list (with a live mode/context summary on the collapsed header and auto-expand when tapping top-bar pills or running `/model` / `/mode`)
+
 ## 1.0.12
 - Added **Pin / Unpin** and **Rename** for conversations via a compact **`⋮`** action menu on each conversation row (with inline rename input — no browser popups)
 - Pinned conversations show a `📌` indicator and stay sorted at the top of the drawer; pins and custom titles persist in `/data/session_meta.json` and auto-clean on delete

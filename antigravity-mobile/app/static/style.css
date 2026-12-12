@@ -516,11 +516,75 @@ body {
   padding: 0 4px;
 }
 
+.drawer-collapse {
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.drawer-collapse:last-child {
+  border-bottom: none;
+}
+
+.drawer-collapse-summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 11px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+  user-select: none;
+}
+
+.drawer-collapse-summary::-webkit-details-marker {
+  display: none;
+}
+
+.drawer-collapse-summary:hover,
+.drawer-collapse-summary:active {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.drawer-collapse-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.drawer-collapse-meta {
+  font-size: 11px;
+  font-weight: 500;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--accent);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 130px;
+}
+
+.drawer-collapse-chevron {
+  font-size: 12px;
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+
+.drawer-collapse[open] > .drawer-collapse-summary .drawer-collapse-chevron {
+  transform: rotate(90deg);
+}
+
 .drawer-controls {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  border-bottom: 1px solid var(--border);
+  padding-top: 2px;
 }
 
 .control-row {

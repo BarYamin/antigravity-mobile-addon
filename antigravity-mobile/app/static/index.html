@@ -47,48 +47,65 @@
         </div>
       </div>
 
-      <!-- Session Controls: Model, Thinking, Mode, Context -->
-      <div class="drawer-section drawer-controls">
-        <div class="control-group">
-          <label for="select-model">Model</label>
-          <select id="select-model" class="native-select"></select>
-        </div>
-        <div class="control-row">
+      <!-- Collapsible Session Controls: Model, Thinking, Mode, Context -->
+      <details id="drawer-controls-panel" class="drawer-collapse">
+        <summary class="drawer-collapse-summary">
+          <span>Session Controls</span>
+          <span class="drawer-collapse-right">
+            <span id="controls-summary-meta" class="drawer-collapse-meta"></span>
+            <span class="drawer-collapse-chevron">▸</span>
+          </span>
+        </summary>
+        <div class="drawer-section drawer-controls">
           <div class="control-group">
-            <label for="select-thinking">Thinking</label>
-            <select id="select-thinking" class="native-select"></select>
+            <label for="select-model">Model</label>
+            <select id="select-model" class="native-select"></select>
           </div>
-          <div class="control-group">
-            <label for="select-mode">Mode</label>
-            <select id="select-mode" class="native-select"></select>
+          <div class="control-row">
+            <div class="control-group">
+              <label for="select-thinking">Thinking</label>
+              <select id="select-thinking" class="native-select"></select>
+            </div>
+            <div class="control-group">
+              <label for="select-mode">Mode</label>
+              <select id="select-mode" class="native-select"></select>
+            </div>
+          </div>
+          <div class="usage-box">
+            <div class="usage-meta">
+              <span>Context window</span>
+              <span id="usage-label">0%</span>
+            </div>
+            <div class="usage-bar">
+              <div id="usage-fill" class="usage-fill" style="width: 0%"></div>
+            </div>
           </div>
         </div>
-        <div class="usage-box">
-          <div class="usage-meta">
-            <span>Context window</span>
-            <span id="usage-label">0%</span>
-          </div>
-          <div class="usage-bar">
-            <div id="usage-fill" class="usage-fill" style="width: 0%"></div>
-          </div>
-        </div>
-      </div>
+      </details>
 
-      <!-- Utilities: Sign In, Terminal, Theme, Reconnect -->
-      <div class="drawer-footer">
-        <button id="btn-open-login" class="secondary-btn" title="Sign in with Google">
-          <span>Sign In</span>
-        </button>
-        <button id="btn-open-terminal" class="secondary-btn">
-          <span>Terminal</span>
-        </button>
-        <button id="btn-theme" class="secondary-btn" title="Toggle light/dark theme">
-          <span id="theme-label">Theme</span>
-        </button>
-        <button id="btn-reconnect" class="secondary-btn" title="Restart Antigravity ACP">
-          <span>Restart</span>
-        </button>
-      </div>
+      <!-- Collapsible Utilities: Sign In, Terminal, Theme, Restart -->
+      <details id="drawer-tools-panel" class="drawer-collapse">
+        <summary class="drawer-collapse-summary">
+          <span>Tools &amp; Settings</span>
+          <span class="drawer-collapse-right">
+            <span class="drawer-collapse-chevron">▸</span>
+          </span>
+        </summary>
+        <div class="drawer-footer">
+          <button id="btn-open-login" class="secondary-btn" title="Sign in with Google">
+            <span>Sign In</span>
+          </button>
+          <button id="btn-open-terminal" class="secondary-btn">
+            <span>Terminal</span>
+          </button>
+          <button id="btn-theme" class="secondary-btn" title="Toggle light/dark theme">
+            <span id="theme-label">Theme</span>
+          </button>
+          <button id="btn-reconnect" class="secondary-btn" title="Restart Antigravity ACP">
+            <span>Restart</span>
+          </button>
+        </div>
+      </details>
     </aside>
 
     <!-- Main Chat Workspace -->

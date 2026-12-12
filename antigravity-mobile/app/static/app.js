@@ -21,6 +21,9 @@
     selectModel: $("select-model"),
     selectThinking: $("select-thinking"),
     selectMode: $("select-mode"),
+    drawerControlsPanel: $("drawer-controls-panel"),
+    drawerToolsPanel: $("drawer-tools-panel"),
+    controlsSummaryMeta: $("controls-summary-meta"),
     usageLabel: $("usage-label"),
     usageFill: $("usage-fill"),
     agentVersion: $("agent-version"),
@@ -198,8 +201,14 @@
   els.btnOpenDrawer.addEventListener("click", openDrawer);
   els.btnCloseDrawer.addEventListener("click", closeDrawer);
   els.drawerBackdrop.addEventListener("click", closeDrawer);
-  els.pillModel.addEventListener("click", openDrawer);
-  els.pillMode.addEventListener("click", openDrawer);
+  els.pillModel.addEventListener("click", () => {
+    if (els.drawerControlsPanel) els.drawerControlsPanel.open = true;
+    openDrawer();
+  });
+  els.pillMode.addEventListener("click", () => {
+    if (els.drawerControlsPanel) els.drawerControlsPanel.open = true;
+    openDrawer();
+  });
 
   function openTerminalView() {
     closeDrawer();
@@ -761,6 +770,16 @@
       ? activeModeObj.name
       : currentMode;
     els.pillMode.classList.toggle("turbo", isTurboActive);
+    updateControlsSummaryMeta();
+  }
+
+  function updateControlsSummaryMeta() {
+    if (!els.controlsSummaryMeta) return;
+    const modeLabel = els.pillMode.textContent || "";
+    const used = Number(state.usage.used || 0);
+    const size = Number(state.usage.size || 0);
+    const pct = size > 0 ? Math.min(100, Math.round((used / size) * 100)) : 0;
+    els.controlsSummaryMeta.textContent = size > 0 ? `${modeLabel} · ${pct}%` : modeLabel;
   }
 
   function populateSelect(selectEl, options, currentValue) {
@@ -801,6 +820,7 @@
     els.usageFill.style.width = pct + "%";
     els.usageLabel.textContent =
       size > 0 ? `${pct}% (${formatCompactNum(used)} / ${formatCompactNum(size)})` : "0%";
+    updateControlsSummaryMeta();
   }
 
   function formatCompactNum(n) {
@@ -2003,11 +2023,13 @@
       return;
     }
     if (name === "model") {
+      if (els.drawerControlsPanel) els.drawerControlsPanel.open = true;
       openDrawer();
       setTimeout(() => els.selectModel.focus(), 120);
       return;
     }
     if (name === "mode") {
+      if (els.drawerControlsPanel) els.drawerControlsPanel.open = true;
       openDrawer();
       setTimeout(() => els.selectMode.focus(), 120);
       return;
