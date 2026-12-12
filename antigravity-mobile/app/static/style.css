@@ -1110,7 +1110,7 @@ body {
   color: var(--diff-del-text);
 }
 
-/* Plan Card */
+/* Steps / Plan Checklist Card */
 .plan-card {
   border: 1px solid var(--border);
   background: var(--surface);
@@ -1119,20 +1119,109 @@ body {
   font-size: 13px;
 }
 
+.plan-card.all-done {
+  border-color: rgba(34, 197, 94, 0.28);
+}
+
+.plan-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
 .plan-card-title {
   font-weight: 650;
-  margin-bottom: 6px;
-  font-size: 12px;
+  font-size: 11.5px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--text-muted);
+}
+
+.plan-card-count {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.plan-card-count.done {
+  color: var(--success);
+}
+
+.plan-progress-bar {
+  height: 3px;
+  background: var(--surface-2);
+  border-radius: 999px;
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+
+.plan-progress-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.plan-progress-fill.done {
+  background: var(--success);
+}
+
+.plan-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }
 
 .plan-item {
   display: flex;
   align-items: flex-start;
   gap: 8px;
-  padding: 3px 0;
+  padding: 2px 0;
+  line-height: 1.35;
+}
+
+.plan-item-icon {
+  width: 15px;
+  text-align: center;
+  flex-shrink: 0;
+  font-weight: 700;
+  font-size: 12px;
+  margin-top: 1px;
+}
+
+.plan-item.status-completed .plan-item-icon {
+  color: var(--success);
+}
+
+.plan-item.status-completed .plan-item-text {
+  color: var(--text-muted);
+}
+
+.plan-item.status-in_progress .plan-item-icon {
+  color: var(--accent);
+  animation: pulse 1s infinite;
+}
+
+.plan-item.status-in_progress .plan-item-text {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.plan-item.status-failed .plan-item-icon,
+.plan-item.status-failed .plan-item-text {
+  color: var(--danger);
+}
+
+.plan-item.status-skipped .plan-item-icon,
+.plan-item.status-skipped .plan-item-text {
+  color: var(--text-muted);
+  text-decoration: line-through;
+}
+
+.plan-item.status-pending .plan-item-icon,
+.plan-item.status-pending .plan-item-text {
+  color: var(--text-muted);
 }
 
 /* Permission Approval Card */

@@ -127,6 +127,7 @@ class ACPClient:
         # Current session timeline buffer for seamless mobile reconnects
         self.timeline: list[dict[str, Any]] = []
         self._tool_call_index: dict[str, dict[str, Any]] = {}
+        self._steps_tool_call_ids: set[str] = set()
         self._loading_session: bool = False
         self._prompt_task: asyncio.Task[None] | None = None
 
@@ -245,6 +246,7 @@ class ACPClient:
         self.active_session_id = None
         self.timeline.clear()
         self._tool_call_index.clear()
+        self._steps_tool_call_ids.clear()
         self._pending_permissions.clear()
         self.is_running = False
         return await self.start()
@@ -526,6 +528,13 @@ class ACPClient:
             return
 
         if kind in ("tool_call", "tool_call_update"):
+            is_steps, step_entries = self._extract_steps_update(update)
+            if is_steps:
+                if step_entries:
+                    compacted = self._upsert_plan(step_entries)
+                    if not self._loading_session:
+                        await self._broadcast({"type": "plan_update", "entries": compacted})
+                return
             item = self._upsert_tool_call(update)
             if not self._loading_session:
                 await self._broadcast({"type": "tool_call", "toolCall": item})
@@ -533,9 +542,9 @@ class ACPClient:
 
         if kind == "plan":
             entries = update.get("entries") or []
-            self._upsert_plan(entries)
+            compacted = self._upsert_plan(entries)
             if not self._loading_session:
-                await self._broadcast({"type": "plan_update", "entries": entries})
+                await self._broadcast({"type": "plan_update", "entries": compacted})
             return
 
     def _trim_timeline(self) -> None:
@@ -558,14 +567,74 @@ class ACPClient:
             self.timeline.append({"type": role, "text": _truncate_str(text, MAX_TEXT_ITEM_CHARS)})
             self._trim_timeline()
 
-    def _upsert_plan(self, entries: list[dict[str, Any]]) -> None:
+    def _extract_steps_update(self, update: dict[str, Any]) -> tuple[bool, list[dict[str, Any]] | None]:
+        tc_id = str(update.get("toolCallId") or "")
+        name = str(update.get("name") or "").lower()
+        title = str(update.get("title") or "").lower()
+
+        raw_args = update.get("args") or update.get("rawInput")
+        parsed_args: dict[str, Any] | None = None
+        if isinstance(raw_args, dict):
+            parsed_args = raw_args
+        elif isinstance(raw_args, str) and raw_args.strip().startswith("{"):
+            try:
+                loaded = json.loads(raw_args)
+                if isinstance(loaded, dict):
+                    parsed_args = loaded
+            except json.JSONDecodeError:
+                parsed_args = None
+
+        steps_list = parsed_args.get("steps") if isinstance(parsed_args, dict) else None
+        has_valid_steps = (
+            isinstance(steps_list, list)
+            and len(steps_list) > 0
+            and all(isinstance(s, dict) and "title" in s for s in steps_list)
+        )
+        is_steps = (
+            (tc_id and tc_id in self._steps_tool_call_ids)
+            or "update_steps" in name
+            or "update_steps" in title
+            or has_valid_steps
+        )
+        if not is_steps:
+            return False, None
+
+        if tc_id:
+            self._steps_tool_call_ids.add(tc_id)
+
+        if not has_valid_steps:
+            return True, None
+
+        status_map = {
+            "done": "completed",
+            "completed": "completed",
+            "in_progress": "in_progress",
+            "pending": "pending",
+            "skipped": "skipped",
+            "failed": "failed",
+        }
+        entries: list[dict[str, Any]] = []
+        for s in steps_list:
+            raw_status = str(s.get("status") or "pending").lower()
+            entries.append(
+                {
+                    "content": str(s.get("title") or ""),
+                    "status": status_map.get(raw_status, "pending"),
+                }
+            )
+        return True, entries
+
+    def _upsert_plan(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         compacted = _compact_value(entries, limit=2_000)
         for item in reversed(self.timeline):
+            if item.get("type") == "user":
+                break
             if item.get("type") == "plan":
                 item["entries"] = compacted
-                return
+                return compacted
         self.timeline.append({"type": "plan", "entries": compacted})
         self._trim_timeline()
+        return compacted
 
     def _upsert_tool_call(self, update: dict[str, Any]) -> dict[str, Any]:
         tc_id = update.get("toolCallId") or str(uuid.uuid4())
@@ -627,6 +696,7 @@ class ACPClient:
 
         self.timeline.clear()
         self._tool_call_index.clear()
+        self._steps_tool_call_ids.clear()
         self._pending_permissions.clear()
         self.usage = {}
         self.session_title = "New Chat"

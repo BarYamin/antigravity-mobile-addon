@@ -644,6 +644,9 @@
 
   function upsertPlan(entries) {
     for (let i = state.timeline.length - 1; i >= 0; i--) {
+      if (state.timeline[i].type === "user") {
+        break;
+      }
       if (state.timeline[i].type === "plan") {
         state.timeline[i].entries = entries;
         return;
@@ -1156,20 +1159,67 @@
   }
 
   function renderPlanCard(plan) {
+    const entries = Array.isArray(plan.entries) ? plan.entries : [];
+    const total = entries.length;
+    const doneCount = entries.filter(
+      (e) => e.status === "completed" || e.status === "done" || e.status === "skipped"
+    ).length;
+    const allDone = total > 0 && doneCount === total && !entries.some((e) => e.status === "failed");
+
     const card = document.createElement("div");
-    card.className = "plan-card";
-    const title = document.createElement("div");
+    card.className = "plan-card" + (allDone ? " all-done" : "");
+
+    const header = document.createElement("div");
+    header.className = "plan-card-header";
+    const title = document.createElement("span");
     title.className = "plan-card-title";
-    title.textContent = "Plan";
-    card.appendChild(title);
-    (plan.entries || []).forEach((e) => {
+    title.textContent = "Steps";
+    const count = document.createElement("span");
+    count.className = "plan-card-count" + (allDone ? " done" : "");
+    count.textContent = allDone ? `${doneCount}/${total} ✓` : `${doneCount}/${total}`;
+    header.append(title, count);
+    card.appendChild(header);
+
+    if (total > 0) {
+      const bar = document.createElement("div");
+      bar.className = "plan-progress-bar";
+      const fill = document.createElement("div");
+      fill.className = "plan-progress-fill" + (allDone ? " done" : "");
+      fill.style.width = `${Math.round((doneCount / total) * 100)}%`;
+      bar.appendChild(fill);
+      card.appendChild(bar);
+    }
+
+    const list = document.createElement("div");
+    list.className = "plan-list";
+    entries.forEach((e) => {
+      const st = (e.status || "pending").toLowerCase();
+      const norm = st === "done" ? "completed" : st;
       const row = document.createElement("div");
-      row.className = "plan-item";
-      const icon =
-        e.status === "completed" ? "✅" : e.status === "in_progress" ? "🔄" : "⬜";
-      row.textContent = `${icon} ${e.content || ""}`;
-      card.appendChild(row);
+      row.className = "plan-item status-" + norm;
+
+      const icon = document.createElement("span");
+      icon.className = "plan-item-icon";
+      if (norm === "completed") {
+        icon.textContent = "✓";
+      } else if (norm === "in_progress") {
+        icon.textContent = "●";
+      } else if (norm === "failed") {
+        icon.textContent = "✕";
+      } else if (norm === "skipped") {
+        icon.textContent = "—";
+      } else {
+        icon.textContent = "○";
+      }
+
+      const text = document.createElement("span");
+      text.className = "plan-item-text";
+      text.textContent = e.content || e.title || "";
+
+      row.append(icon, text);
+      list.appendChild(row);
     });
+    card.appendChild(list);
     return card;
   }
 

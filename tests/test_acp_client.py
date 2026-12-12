@@ -359,6 +359,91 @@ for raw in sys.stdin:
         finally:
             await client.stop()
 
+    async def test_update_steps_converts_to_in_place_plan_cards(self) -> None:
+        client = ACPClient(cwd="/tmp")
+        events: list[dict] = []
+
+        async def on_event(ev: dict) -> None:
+            events.append(ev)
+
+        unsub = client.subscribe(on_event)
+        try:
+            # Turn 1: user message + two update_steps tool calls + completion updates
+            client._append_text_item("user", "Build feature A")
+            await client._handle_session_update(
+                {
+                    "sessionId": "s1",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-steps-1",
+                        "name": "update_steps",
+                        "args": {
+                            "steps": [
+                                {"title": "Inspect code", "status": "in_progress"},
+                                {"title": "Write tests", "status": "pending"},
+                            ]
+                        },
+                    },
+                }
+            )
+            await client._handle_session_update(
+                {
+                    "sessionId": "s1",
+                    "update": {
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": "tc-steps-1",
+                        "status": "completed",
+                        "rawOutput": "OK",
+                    },
+                }
+            )
+            await client._handle_session_update(
+                {
+                    "sessionId": "s1",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-steps-2",
+                        "name": "update_steps",
+                        "args": {
+                            "steps": [
+                                {"title": "Inspect code", "status": "done"},
+                                {"title": "Write tests", "status": "done"},
+                            ]
+                        },
+                    },
+                }
+            )
+
+            # Should have NO generic tool_call items and ONE updated plan card
+            self.assertEqual([it["type"] for it in client.timeline], ["user", "plan"])
+            self.assertEqual(
+                client.timeline[1]["entries"],
+                [
+                    {"content": "Inspect code", "status": "completed"},
+                    {"content": "Write tests", "status": "completed"},
+                ],
+            )
+            self.assertEqual([e["type"] for e in events], ["plan_update", "plan_update"])
+
+            # Turn 2: new user message starts a new checklist card without clobbering Turn 1
+            client._append_text_item("user", "Build feature B")
+            await client._handle_session_update(
+                {
+                    "sessionId": "s1",
+                    "update": {
+                        "sessionUpdate": "tool_call",
+                        "toolCallId": "tc-steps-3",
+                        "name": "update_steps",
+                        "args": {"steps": [{"title": "Ship B", "status": "in_progress"}]},
+                    },
+                }
+            )
+            self.assertEqual([it["type"] for it in client.timeline], ["user", "plan", "user", "plan"])
+            self.assertEqual(len(client.timeline[1]["entries"]), 2)
+            self.assertEqual(client.timeline[3]["entries"], [{"content": "Ship B", "status": "in_progress"}])
+        finally:
+            unsub()
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")
