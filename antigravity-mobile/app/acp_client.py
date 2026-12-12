@@ -89,6 +89,7 @@ class SessionState:
     steps_tool_call_ids: set[str] = field(default_factory=set)
     answered_ask_ids: set[str] = field(default_factory=set)
     queued_prompts: list[dict[str, Any]] = field(default_factory=list)
+    background_activities: dict[str, dict[str, Any]] = field(default_factory=dict)
     usage: dict[str, Any] = field(default_factory=dict)
     modes: dict[str, Any] = field(default_factory=dict)
     models: dict[str, Any] = field(default_factory=dict)
@@ -207,6 +208,120 @@ class ACPClient:
             }
             for q in st.queued_prompts
         ]
+
+    @staticmethod
+    def _extract_tool_output_text(item: dict[str, Any]) -> str:
+        parts: list[str] = []
+        raw_out = item.get("rawOutput")
+        if isinstance(raw_out, str):
+            parts.append(raw_out)
+        elif raw_out is not None:
+            parts.append(str(raw_out))
+        for blk in item.get("content") or []:
+            if isinstance(blk, dict):
+                if isinstance(blk.get("text"), str):
+                    parts.append(blk["text"])
+                inner = blk.get("content")
+                if isinstance(inner, dict) and isinstance(inner.get("text"), str):
+                    parts.append(inner["text"])
+        return "\n".join(parts)
+
+    def _track_background_activity(self, st: SessionState, item: dict[str, Any]) -> bool:
+        """Detect background tasks, timers, and subagents from tool calls. Returns True if changed."""
+        tc_name = str(item.get("name") or "").lower()
+        tc_id = str(item.get("toolCallId") or "")
+        args = item.get("args") if isinstance(item.get("args"), dict) else {}
+        out_text = self._extract_tool_output_text(item)
+        changed = False
+
+        if "schedule" in tc_name and not args.get("IsDaemon"):
+            dur = args.get("DurationSeconds")
+            cron = args.get("CronExpression")
+            prompt_hint = str(args.get("Prompt") or "").strip().splitlines()[0][:60] if args.get("Prompt") else ""
+            if dur:
+                try:
+                    secs = int(dur)
+                except (TypeError, ValueError):
+                    secs = 0
+                label = f"Timer ({secs}s)" + (f": {prompt_hint}" if prompt_hint else "")
+                entry: dict[str, Any] = {
+                    "id": tc_id or f"timer-{int(time.time())}",
+                    "kind": "timer",
+                    "label": label,
+                    "startedAt": time.time(),
+                    "fireAt": time.time() + secs if secs > 0 else None,
+                }
+            else:
+                label = f"Schedule ({cron or 'cron'})" + (f": {prompt_hint}" if prompt_hint else "")
+                entry = {
+                    "id": tc_id or f"cron-{int(time.time())}",
+                    "kind": "timer",
+                    "label": label,
+                    "startedAt": time.time(),
+                    "fireAt": None,
+                }
+            if st.background_activities.get(entry["id"]) != entry:
+                # Preserve original fireAt if already tracked on a tool_call_update
+                if entry["id"] in st.background_activities:
+                    entry["startedAt"] = st.background_activities[entry["id"]].get("startedAt", entry["startedAt"])
+                    entry["fireAt"] = st.background_activities[entry["id"]].get("fireAt", entry["fireAt"])
+                st.background_activities[entry["id"]] = entry
+                changed = True
+
+        elif "invoke_subagent" in tc_name:
+            role = str(args.get("Role") or args.get("TypeName") or "Subagent").strip()
+            conv_match = re.search(r'"conversationId"\s*:\s*"([^"]+)"', out_text)
+            act_id = conv_match.group(1) if conv_match else (tc_id or f"sub-{role}")
+            # Migrate temporary tc_id key once conversationId appears in output
+            if conv_match and tc_id and tc_id in st.background_activities and act_id != tc_id:
+                st.background_activities.pop(tc_id, None)
+            entry = {
+                "id": act_id,
+                "kind": "subagent",
+                "label": f"Subagent: {role}",
+                "startedAt": st.background_activities.get(act_id, {}).get("startedAt", time.time()),
+                "fireAt": None,
+            }
+            if st.background_activities.get(act_id) != entry:
+                st.background_activities[act_id] = entry
+                changed = True
+
+        elif "run_command" in tc_name and "running as a background task" in out_text.lower():
+            task_match = re.search(r"task id:\s*([^\s\n]+)", out_text, re.IGNORECASE)
+            act_id = task_match.group(1) if task_match else (tc_id or f"task-{int(time.time())}")
+            summary = str(args.get("toolSummary") or item.get("title") or "Background command").strip()[:70]
+            entry = {
+                "id": act_id,
+                "kind": "task",
+                "label": summary,
+                "startedAt": st.background_activities.get(act_id, {}).get("startedAt", time.time()),
+                "fireAt": None,
+            }
+            if st.background_activities.get(act_id) != entry:
+                st.background_activities[act_id] = entry
+                changed = True
+
+        elif "manage_task" in tc_name and str(args.get("Action") or "").lower() == "kill":
+            tid = str(args.get("TaskId") or "")
+            if tid and tid in st.background_activities:
+                st.background_activities.pop(tid, None)
+                changed = True
+
+        elif "manage_subagents" in tc_name:
+            action = str(args.get("Action") or "").lower()
+            if action == "kill_all":
+                before = len(st.background_activities)
+                st.background_activities = {
+                    k: v for k, v in st.background_activities.items() if v.get("kind") != "subagent"
+                }
+                changed = len(st.background_activities) != before
+            elif action == "kill":
+                for cid in args.get("ConversationIds") or []:
+                    if str(cid) in st.background_activities:
+                        st.background_activities.pop(str(cid), None)
+                        changed = True
+
+        return changed
 
     async def _broadcast_session_statuses(self) -> None:
         await self._broadcast({"type": "running_sessions", **self._session_status_payload()})
@@ -813,6 +928,15 @@ class ACPClient:
                 self._awaiting_input_sessions.discard(session_id)
                 if self._loading_session_id != session_id:
                     await self._broadcast_session_statuses()
+            if self._loading_session_id != session_id and self._track_background_activity(st, item):
+                if is_active:
+                    await self._broadcast(
+                        {
+                            "type": "background_update",
+                            "sessionId": session_id,
+                            "backgroundActivities": list(st.background_activities.values()),
+                        }
+                    )
             if should_broadcast:
                 await self._broadcast({"type": "tool_call", "toolCall": item})
             return
@@ -1398,6 +1522,7 @@ class ACPClient:
         )
         st.last_accessed = time.time()
         self._mark_asks_answered(st)
+        st.background_activities.clear()
         self._unread_sessions.discard(sid)
         self._awaiting_input_sessions.discard(sid)
 
@@ -1419,6 +1544,7 @@ class ACPClient:
                     timeout=None,
                 )
                 self._running_tasks.pop(sid, None)
+                st.background_activities.clear()
                 stop_reason = res.get("stopReason", "end_turn")
 
                 # Automatically dispatch next queued prompt if turn completed normally
@@ -1444,6 +1570,9 @@ class ACPClient:
                 await self._broadcast_session_statuses()
                 if sid == self.active_session_id:
                     await self._broadcast(
+                        {"type": "background_update", "sessionId": sid, "backgroundActivities": []}
+                    )
+                    await self._broadcast(
                         {
                             "type": "turn_end",
                             "sessionId": sid,
@@ -1453,11 +1582,16 @@ class ACPClient:
                     )
             except asyncio.CancelledError:
                 self._running_tasks.pop(sid, None)
+                st.background_activities.clear()
                 await self._broadcast_session_statuses()
                 if sid == self.active_session_id:
+                    await self._broadcast(
+                        {"type": "background_update", "sessionId": sid, "backgroundActivities": []}
+                    )
                     await self._broadcast({"type": "turn_end", "sessionId": sid, "stopReason": "cancelled"})
             except Exception as exc:
                 self._running_tasks.pop(sid, None)
+                st.background_activities.clear()
                 if sid != self.active_session_id:
                     self._unread_sessions.add(sid)
                 await self._broadcast_session_statuses()
@@ -1467,6 +1601,9 @@ class ACPClient:
                     self.auth_required = True
                     await self._broadcast({"type": "auth_required", "message": err_text})
                 if sid == self.active_session_id:
+                    await self._broadcast(
+                        {"type": "background_update", "sessionId": sid, "backgroundActivities": []}
+                    )
                     await self._broadcast({"type": "turn_error", "sessionId": sid, "error": err_text})
 
         task = asyncio.create_task(_run_turn(), name=f"acp-prompt-{sid[:8]}")
@@ -1553,6 +1690,7 @@ class ACPClient:
             "timelineOffset": offset,
             "timelineTotal": len(self.timeline),
             "queuedPrompts": self._serialize_queue(self._active_state()),
+            "backgroundActivities": list(self._active_state().background_activities.values()),
             "pendingPermissions": [
                 p.to_dict()
                 for p in self._pending_permissions.values()

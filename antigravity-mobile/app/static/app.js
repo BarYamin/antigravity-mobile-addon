@@ -64,7 +64,9 @@
     emptyState: $("empty-state"),
     timeline: $("timeline"),
     permissionsSlot: $("permissions-slot"),
+    bgActivitySlot: $("bg-activity-slot"),
     typingIndicator: $("typing-indicator"),
+    typingLabel: $("typing-label"),
     btnScrollBottom: $("btn-scroll-bottom"),
     slashPopover: $("slash-popover"),
     queuePreview: $("queue-preview"),
@@ -98,6 +100,8 @@
     timelineTotal: 0,
     loadingOlderHistory: false,
     queuedPrompts: [],
+    backgroundActivities: [],
+    bgTickTimer: null,
     pendingPermissions: [],
     sessions: [],
     runningSessionIds: [],
@@ -625,6 +629,15 @@
       case "prompt_queued":
         showToast("Follow-up queued");
         break;
+      case "background_update":
+        if (!msg.sessionId || msg.sessionId === state.sessionId) {
+          state.backgroundActivities = Array.isArray(msg.backgroundActivities)
+            ? msg.backgroundActivities
+            : [];
+          renderBackgroundActivities();
+          updateRunningUI();
+        }
+        break;
       case "running_sessions": {
         const prevWaitingActive = state.waitingSessionIds.includes(state.sessionId);
         state.runningSessionIds = Array.isArray(msg.runningSessionIds) ? msg.runningSessionIds : [];
@@ -667,6 +680,7 @@
     state.timelineTotal = Number(s.timelineTotal || state.timeline.length);
     state.loadingOlderHistory = false;
     state.queuedPrompts = Array.isArray(s.queuedPrompts) ? s.queuedPrompts : [];
+    state.backgroundActivities = Array.isArray(s.backgroundActivities) ? s.backgroundActivities : [];
     state.pendingPermissions = Array.isArray(s.pendingPermissions) ? s.pendingPermissions : [];
 
     els.chatTitle.textContent = state.title;
@@ -674,6 +688,7 @@
     renderUsage();
     renderTimeline();
     renderPermissions();
+    renderBackgroundActivities();
     renderQueue();
     renderSessions();
     updateRunningUI();
@@ -1637,6 +1652,68 @@
     });
   }
 
+  function formatDurationSec(secs) {
+    const s = Math.max(0, Math.round(secs));
+    if (s < 60) return `${s}s`;
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    if (m < 60) return rem > 0 ? `${m}m ${rem}s` : `${m}m`;
+    const h = Math.floor(m / 60);
+    return `${h}h ${m % 60}m`;
+  }
+
+  function renderBackgroundActivities() {
+    if (!els.bgActivitySlot) return;
+    const items = state.isRunning ? state.backgroundActivities || [] : [];
+    els.bgActivitySlot.innerHTML = "";
+    els.bgActivitySlot.classList.toggle("hidden", items.length === 0);
+
+    if (items.length === 0) {
+      if (state.bgTickTimer) {
+        clearInterval(state.bgTickTimer);
+        state.bgTickTimer = null;
+      }
+      return;
+    }
+
+    const nowSec = Date.now() / 1000;
+    items.forEach((act) => {
+      const pill = document.createElement("div");
+      pill.className = "bg-activity-pill kind-" + (act.kind || "task");
+
+      const icon = document.createElement("span");
+      icon.className = "bg-activity-icon";
+      icon.textContent = act.kind === "timer" ? "⏱️" : act.kind === "subagent" ? "🤖" : "⚙️";
+
+      const lbl = document.createElement("span");
+      lbl.className = "bg-activity-label";
+      lbl.textContent = act.label || "Background task";
+
+      const meta = document.createElement("span");
+      meta.className = "bg-activity-meta";
+      if (act.fireAt) {
+        const rem = act.fireAt - nowSec;
+        meta.textContent = rem > 0.5 ? `${formatDurationSec(rem)} left` : "waking…";
+      } else if (act.startedAt) {
+        meta.textContent = formatDurationSec(nowSec - act.startedAt);
+      }
+
+      pill.append(icon, lbl, meta);
+      els.bgActivitySlot.appendChild(pill);
+    });
+
+    if (!state.bgTickTimer) {
+      state.bgTickTimer = setInterval(() => {
+        if (!state.isRunning || !(state.backgroundActivities || []).length) {
+          clearInterval(state.bgTickTimer);
+          state.bgTickTimer = null;
+          return;
+        }
+        renderBackgroundActivities();
+      }, 1000);
+    }
+  }
+
   function updateRunningUI() {
     els.typingIndicator.classList.toggle("hidden", !state.isRunning);
     els.btnStop.classList.toggle("hidden", !state.isRunning);
@@ -1645,6 +1722,25 @@
     els.promptInput.placeholder = state.isRunning
       ? "Queue a follow-up while working…"
       : "Message Antigravity…";
+    if (els.typingLabel) {
+      const bgs = state.backgroundActivities || [];
+      if (state.isRunning && bgs.length > 0) {
+        const kinds = new Set(bgs.map((b) => b.kind));
+        if (kinds.has("timer") && kinds.size === 1) {
+          els.typingLabel.textContent = "Waiting on timer…";
+        } else if (kinds.has("subagent") && kinds.size === 1) {
+          els.typingLabel.textContent =
+            bgs.length > 1 ? `Waiting on ${bgs.length} subagents…` : "Waiting on subagent…";
+        } else if (kinds.has("task") && kinds.size === 1) {
+          els.typingLabel.textContent = "Waiting on background task…";
+        } else {
+          els.typingLabel.textContent = `Waiting on ${bgs.length} background tasks…`;
+        }
+      } else {
+        els.typingLabel.textContent = "Thinking…";
+      }
+    }
+    renderBackgroundActivities();
     updateSendEnabled();
   }
 

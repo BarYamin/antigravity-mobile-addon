@@ -842,6 +842,86 @@ for raw in sys.stdin:
         finally:
             await client.stop()
 
+    async def test_background_activity_tracking_for_timer_subagent_and_task(self) -> None:
+        client = ACPClient(cwd="/tmp")
+        client.active_session_id = "sess-bg"
+        client._session_states["sess-bg"] = client._default_state
+
+        # 1. Schedule timer
+        await client._handle_session_update(
+            {
+                "sessionId": "sess-bg",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-timer",
+                    "name": "schedule",
+                    "status": "completed",
+                    "args": {"DurationSeconds": 45, "Prompt": "Check deployment"},
+                },
+            }
+        )
+        # 2. Subagent
+        await client._handle_session_update(
+            {
+                "sessionId": "sess-bg",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-sub",
+                    "name": "invoke_subagent",
+                    "status": "completed",
+                    "args": {"Role": "Icon Designer", "TypeName": "image-generator"},
+                    "rawOutput": '{"conversationId": "sub-123"}',
+                },
+            }
+        )
+        # 3. Backgrounded run_command
+        await client._handle_session_update(
+            {
+                "sessionId": "sess-bg",
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "tc-cmd",
+                    "name": "run_command",
+                    "status": "completed",
+                    "args": {"toolSummary": "Build container"},
+                    "rawOutput": "Tool is running as a background task with task id: sess-bg/task-9",
+                },
+            }
+        )
+
+        acts = client.snapshot()["backgroundActivities"]
+        kinds = {a["kind"]: a for a in acts}
+        self.assertEqual(set(kinds.keys()), {"timer", "subagent", "task"})
+        self.assertIsNotNone(kinds["timer"]["fireAt"])
+        self.assertIn("Icon Designer", kinds["subagent"]["label"])
+        self.assertEqual(kinds["task"]["label"], "Build container")
+
+        # Killing subagent and task removes them cleanly
+        await client._handle_session_update(
+            {
+                "sessionId": "sess-bg",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-kill-sub",
+                    "name": "manage_subagents",
+                    "args": {"Action": "kill_all"},
+                },
+            }
+        )
+        await client._handle_session_update(
+            {
+                "sessionId": "sess-bg",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-kill-task",
+                    "name": "manage_task",
+                    "args": {"Action": "kill", "TaskId": "sess-bg/task-9"},
+                },
+            }
+        )
+        remaining_kinds = [a["kind"] for a in client.snapshot()["backgroundActivities"]]
+        self.assertEqual(remaining_kinds, ["timer"])
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

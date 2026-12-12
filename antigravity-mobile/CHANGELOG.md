@@ -2,6 +2,9 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.0.16
+- Added dedicated live background-activity indicators inside the chat whenever the agent spawns a background `run_command` task (`⚙️`), a `schedule` timer (`⏱️` with live countdown), or a subagent (`🤖`), updating the typing pill dynamically (e.g. `Waiting on timer…`, `Waiting on subagent…`) and clearing automatically when killed or when the turn completes
+
 ## 1.0.15
 - Added **mid-turn follow-up queueing**: you can now type and queue messages (with optional images) while the agent is processing; queued prompts show in a compact strip above the composer with a `×` cancel button and auto-send as soon as the current turn completes
 - Fixed **`Needs input`** badge staying stuck after answering `ask_question` due to trailing `tool_call_update` completion events
