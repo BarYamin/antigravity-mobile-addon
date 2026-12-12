@@ -1,0 +1,80 @@
+"""Packaging, manifest, script syntax, and Ingress-safety tests."""
+
+from __future__ import annotations
+
+import py_compile
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+ADDON = ROOT / "antigravity-mobile"
+
+
+class TestAddonPackaging(unittest.TestCase):
+    def test_repository_yaml(self) -> None:
+        data = yaml.safe_load((ROOT / "repository.yaml").read_text(encoding="utf-8"))
+        self.assertIn("name", data)
+        self.assertIn("maintainer", data)
+
+    def test_config_yaml_and_translations(self) -> None:
+        cfg = yaml.safe_load((ADDON / "config.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(cfg["slug"], "antigravity_mobile")
+        self.assertTrue(cfg["ingress"])
+        self.assertEqual(cfg["ingress_port"], 7681)
+        self.assertTrue(cfg["homeassistant_api"])
+        self.assertTrue(cfg["hassio_api"])
+        self.assertEqual(set(cfg["options"].keys()), set(cfg["schema"].keys()))
+
+        trans = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
+        self.assertEqual(set(trans["configuration"].keys()), set(cfg["options"].keys()))
+
+    def test_python_files_compile(self) -> None:
+        for py_file in (ADDON / "app").glob("*.py"):
+            py_compile.compile(str(py_file), doraise=True)
+
+    def test_shell_scripts_syntax(self) -> None:
+        scripts = [
+            ADDON / "rootfs/etc/cont-init.d/00-setup-antigravity.sh",
+            ADDON / "rootfs/etc/services.d/web/run",
+            ADDON / "rootfs/etc/services.d/web/finish",
+            ADDON / "rootfs/etc/services.d/ttyd/run",
+            ADDON / "rootfs/etc/services.d/ttyd/finish",
+            ADDON / "rootfs/usr/local/bin/prepare-ttyd-ui",
+            ADDON / "rootfs/usr/local/bin/terminal-entrypoint",
+        ]
+        for script in scripts:
+            self.assertTrue(script.is_file(), f"Missing {script}")
+            res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(res.returncode, 0, f"Syntax error in {script}: {res.stderr}")
+
+    def test_frontend_uses_ingress_safe_relative_urls(self) -> None:
+        html = (ADDON / "app/static/index.html").read_text(encoding="utf-8")
+        js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
+
+        self.assertIn('href="./static/style.css"', html)
+        self.assertIn('src="./static/app.js"', html)
+        self.assertNotIn('href="/static/', html)
+        self.assertNotIn('src="/static/', html)
+        self.assertIn('new URL("./ws", window.location.href)', js)
+        self.assertIn("./terminal/", js)
+        self.assertIsNone(re.search(r"https?://cdn\.", html))
+
+    def test_js_syntax_with_node(self) -> None:
+        for js_file in [
+            ADDON / "app/static/app.js",
+            ADDON / "rootfs/usr/share/ttyd/link-fix.js",
+        ]:
+            res = subprocess.run(
+                ["node", "--check", str(js_file)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"JS syntax error in {js_file}: {res.stderr}")
+
+
+if __name__ == "__main__":
+    unittest.main()

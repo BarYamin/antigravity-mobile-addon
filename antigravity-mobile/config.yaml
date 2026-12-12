@@ -1,0 +1,39 @@
+name: Antigravity Mobile
+version: "1.0.2"
+slug: antigravity_mobile
+description: "Mobile-first native chat Web UI for Google Antigravity in Home Assistant Ingress, powered by ACP with an optional Terminal tab fallback."
+arch:
+  - aarch64
+  - amd64
+startup: services
+boot: auto
+init: false
+ingress: true
+ingress_port: 7681
+panel_icon: mdi:creation
+panel_title: Antigravity
+homeassistant_api: true
+hassio_api: true
+hassio_role: manager
+map:
+  - homeassistant_config:rw
+  - app_config:rw
+  - share:rw
+  - ssl:ro
+  - backup:rw
+options:
+  agy_auto_update: true
+  working_directory: "/homeassistant"
+  execution_mode: "default"
+  enable_safety_hooks: true
+  auto_backup_before_edit: true
+  enable_terminal_tab: true
+  gemini_api_key: ""
+schema:
+  agy_auto_update: bool
+  working_directory: str
+  execution_mode: "list(default|accept-edits|auto|plan)"
+  enable_safety_hooks: bool
+  auto_backup_before_edit: bool
+  enable_terminal_tab: bool
+  gemini_api_key: "password?"

@@ -1,0 +1,832 @@
+"""Async JSON-RPC 2.0 client for Antigravity ACP Server (`agy acp`)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import re
+import shlex
+import time
+import uuid
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable
+
+logger = logging.getLogger("antigravity.acp")
+
+EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
+
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,127}$")
+
+
+@dataclass
+class PendingPermission:
+    request_id: str
+    rpc_id: Any
+    session_id: str
+    params: dict[str, Any]
+    created_at: float = field(default_factory=time.time)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "requestId": self.request_id,
+            "sessionId": self.session_id,
+            "toolCall": self.params.get("toolCall") or {},
+            "options": self.params.get("options") or [],
+            "createdAt": self.created_at,
+        }
+
+
+class ACPClient:
+    """Manages a persistent `agy acp` subprocess and bridges ACP events."""
+
+    def __init__(
+        self,
+        cwd: str = "/homeassistant",
+        command: list[str] | None = None,
+        env: dict[str, str] | None = None,
+        default_mode: str = "default",
+        clean_command: list[str] | None = None,
+    ) -> None:
+        self.cwd = cwd
+        self.command = command or self._default_command()
+        self.env = env
+        self.default_mode = default_mode
+        self.clean_command = clean_command
+
+        self._proc: asyncio.subprocess.Process | None = None
+        self._reader_task: asyncio.Task[None] | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self._write_lock = asyncio.Lock()
+        self._start_lock = asyncio.Lock()
+        self._session_lock = asyncio.Lock()
+
+        self._next_id = 1
+        self._pending_requests: dict[Any, asyncio.Future[dict[str, Any]]] = {}
+        self._pending_permissions: dict[str, PendingPermission] = {}
+        self._subscribers: set[EventCallback] = set()
+
+        # Runtime state synced to reconnecting mobile clients
+        self.connected = False
+        self.agent_info: dict[str, Any] = {}
+        self.agent_capabilities: dict[str, Any] = {}
+        self.auth_methods: list[dict[str, Any]] = []
+        self.active_session_id: str | None = None
+        self.session_title: str = ""
+        self.modes: dict[str, Any] = {}
+        self.models: dict[str, Any] = {}
+        self.config_options: list[dict[str, Any]] = []
+        self.available_commands: list[dict[str, Any]] = []
+        self.usage: dict[str, Any] = {}
+        self.is_running: bool = False
+        self.auth_required: bool = False
+        self.last_error: str | None = None
+
+        # Current session timeline buffer for seamless mobile reconnects
+        self.timeline: list[dict[str, Any]] = []
+        self._loading_session: bool = False
+        self._prompt_task: asyncio.Task[None] | None = None
+
+    @staticmethod
+    def _default_command() -> list[str]:
+        raw = os.environ.get("AGY_ACP_CMD", "").strip()
+        if raw:
+            return shlex.split(raw)
+        return ["agy", "acp"]
+
+    def _default_clean_command(self) -> list[str]:
+        if self.clean_command is not None:
+            return list(self.clean_command)
+        binary = self.command[0] if self.command and os.path.basename(self.command[0]) == "agy" else "agy"
+        return [binary, "conversations", "clean", "--yes"]
+
+    def subscribe(self, callback: EventCallback) -> Callable[[], None]:
+        self._subscribers.add(callback)
+
+        def unsubscribe() -> None:
+            self._subscribers.discard(callback)
+
+        return unsubscribe
+
+    async def _broadcast(self, event: dict[str, Any]) -> None:
+        if not self._subscribers:
+            return
+        dead: list[EventCallback] = []
+        for cb in list(self._subscribers):
+            try:
+                await cb(event)
+            except Exception:
+                logger.exception("Subscriber callback failed")
+                dead.append(cb)
+        for cb in dead:
+            self._subscribers.discard(cb)
+
+    async def start(self) -> dict[str, Any]:
+        """Spawn `agy acp` and perform the ACP initialize handshake."""
+        async with self._start_lock:
+            if self.connected and self._proc and self._proc.returncode is None:
+                return {"agentInfo": self.agent_info, "connected": True}
+
+            await self._cleanup_process()
+            self.last_error = None
+
+            proc_env = os.environ.copy()
+            if self.env:
+                proc_env.update(self.env)
+
+            work_dir = self.cwd if os.path.isdir(self.cwd) else "/"
+            logger.info("Starting ACP subprocess: %s (cwd=%s)", self.command, work_dir)
+            try:
+                self._proc = await asyncio.create_subprocess_exec(
+                    *self.command,
+                    stdin=asyncio.subprocess.PIPE,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    cwd=work_dir,
+                    env=proc_env,
+                    limit=16 * 1024 * 1024,  # 16 MiB line buffer for large diffs/tool outputs
+                )
+            except FileNotFoundError as exc:
+                self.last_error = f"Antigravity CLI not found ({self.command[0]}). Open the Terminal tab to install or sign in."
+                await self._broadcast({"type": "status", "connected": False, "error": self.last_error})
+                raise RuntimeError(self.last_error) from exc
+
+            self._reader_task = asyncio.create_task(self._read_stdout(), name="acp-stdout")
+            self._stderr_task = asyncio.create_task(self._read_stderr(), name="acp-stderr")
+
+            try:
+                init_res = await self._request(
+                    "initialize",
+                    {
+                        "protocolVersion": 1,
+                        "clientCapabilities": {
+                            "fs": {"readTextFile": False, "writeTextFile": False},
+                            "terminal": False,
+                        },
+                        "clientInfo": {
+                            "name": "Antigravity Mobile HA",
+                            "version": "1.0.0",
+                        },
+                    },
+                    timeout=20.0,
+                )
+            except Exception as exc:
+                self.last_error = f"ACP initialize failed: {exc}"
+                await self._cleanup_process()
+                raise
+
+            self.agent_info = init_res.get("agentInfo") or {}
+            self.agent_capabilities = init_res.get("agentCapabilities") or {}
+            self.auth_methods = init_res.get("authMethods") or []
+            self.connected = True
+            self.auth_required = False
+            logger.info("Connected to %s %s", self.agent_info.get("name"), self.agent_info.get("version"))
+            await self._broadcast(
+                {
+                    "type": "status",
+                    "connected": True,
+                    "agentInfo": self.agent_info,
+                }
+            )
+            return init_res
+
+    async def stop(self) -> None:
+        await self._cleanup_process()
+
+    async def restart(self) -> dict[str, Any]:
+        await self._cleanup_process()
+        self.active_session_id = None
+        self.timeline.clear()
+        self._pending_permissions.clear()
+        self.is_running = False
+        return await self.start()
+
+    async def _cleanup_process(self) -> None:
+        self.connected = False
+        self.is_running = False
+        if self._prompt_task and not self._prompt_task.done():
+            self._prompt_task.cancel()
+        self._prompt_task = None
+
+        for fut in self._pending_requests.values():
+            if not fut.done():
+                fut.set_exception(ConnectionError("ACP process closed"))
+        self._pending_requests.clear()
+
+        for task in (self._reader_task, self._stderr_task):
+            if task and not task.done():
+                task.cancel()
+        self._reader_task = None
+        self._stderr_task = None
+
+        if self._proc:
+            proc = self._proc
+            self._proc = None
+            if proc.returncode is None:
+                try:
+                    proc.terminate()
+                    await asyncio.wait_for(proc.wait(), timeout=3.0)
+                except Exception:
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+
+    async def _write_json(self, payload: dict[str, Any]) -> None:
+        if not self._proc or not self._proc.stdin or self._proc.returncode is not None:
+            raise ConnectionError("ACP subprocess is not running")
+        data = (json.dumps(payload, separators=(",", ":")) + "\n").encode("utf-8")
+        async with self._write_lock:
+            self._proc.stdin.write(data)
+            await self._proc.stdin.drain()
+
+    async def _request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        timeout: float | None = 60.0,
+    ) -> dict[str, Any]:
+        req_id = self._next_id
+        self._next_id += 1
+        fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._pending_requests[req_id] = fut
+
+        msg: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
+        if params is not None:
+            msg["params"] = params
+
+        try:
+            await self._write_json(msg)
+            if timeout is not None:
+                return await asyncio.wait_for(fut, timeout=timeout)
+            return await fut
+        except Exception:
+            self._pending_requests.pop(req_id, None)
+            raise
+
+    async def _notify(self, method: str, params: dict[str, Any] | None = None) -> None:
+        msg: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            msg["params"] = params
+        await self._write_json(msg)
+
+    async def _read_stderr(self) -> None:
+        assert self._proc and self._proc.stderr
+        try:
+            while True:
+                line = await self._proc.stderr.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", errors="replace").rstrip()
+                if text:
+                    logger.debug("[agy acp stderr] %s", text)
+                    low = text.lower()
+                    if "authentication required" in low or "not authenticated" in low or "sign in" in low:
+                        self.auth_required = True
+                        await self._broadcast({"type": "auth_required", "message": text})
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            logger.exception("Error reading ACP stderr")
+
+    async def _read_stdout(self) -> None:
+        assert self._proc and self._proc.stdout
+        try:
+            while True:
+                raw = await self._proc.stdout.readline()
+                if not raw:
+                    break
+                text = raw.decode("utf-8", errors="replace").strip()
+                if not text:
+                    continue
+                try:
+                    msg = json.loads(text)
+                except json.JSONDecodeError:
+                    logger.warning("Non-JSON line from ACP stdout: %s", text[:200])
+                    continue
+                await self._handle_incoming(msg)
+        except asyncio.CancelledError:
+            return
+        except Exception:
+            logger.exception("Error reading ACP stdout")
+        finally:
+            was_connected = self.connected
+            self.connected = False
+            self.is_running = False
+            for fut in self._pending_requests.values():
+                if not fut.done():
+                    fut.set_exception(ConnectionError("ACP subprocess exited"))
+            self._pending_requests.clear()
+            if was_connected:
+                logger.warning("ACP subprocess exited unexpectedly")
+                await self._broadcast(
+                    {
+                        "type": "status",
+                        "connected": False,
+                        "error": "Antigravity ACP process exited. Tap Reconnect to restart.",
+                    }
+                )
+
+    async def _handle_incoming(self, msg: dict[str, Any]) -> None:
+        # 1. Server-initiated RPC request (has both id and method)
+        if "id" in msg and "method" in msg:
+            method = msg["method"]
+            rpc_id = msg["id"]
+            params = msg.get("params") or {}
+            if method == "session/request_permission":
+                await self._handle_permission_request(rpc_id, params)
+            else:
+                logger.warning("Unsupported server RPC request: %s", method)
+                await self._write_json(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": rpc_id,
+                        "error": {"code": -32601, "message": f"Method not supported: {method}"},
+                    }
+                )
+            return
+
+        # 2. Response to our outgoing request
+        if "id" in msg:
+            req_id = msg["id"]
+            fut = self._pending_requests.pop(req_id, None)
+            if fut and not fut.done():
+                if "error" in msg and msg["error"] is not None:
+                    err = msg["error"]
+                    err_msg = err.get("message", str(err)) if isinstance(err, dict) else str(err)
+                    err_code = err.get("code") if isinstance(err, dict) else None
+                    if err_code == -32000 or "auth" in err_msg.lower() or "login" in err_msg.lower():
+                        self.auth_required = True
+                    fut.set_exception(RuntimeError(err_msg))
+                else:
+                    fut.set_result(msg.get("result") or {})
+            return
+
+        # 3. Server notification
+        method = msg.get("method")
+        params = msg.get("params") or {}
+        if method == "session/update":
+            await self._handle_session_update(params)
+
+    async def _handle_permission_request(self, rpc_id: Any, params: dict[str, Any]) -> None:
+        req_id = str(uuid.uuid4())
+        session_id = params.get("sessionId") or self.active_session_id or ""
+        perm = PendingPermission(
+            request_id=req_id,
+            rpc_id=rpc_id,
+            session_id=session_id,
+            params=params,
+        )
+        self._pending_permissions[req_id] = perm
+        await self._broadcast({"type": "permission_request", "permission": perm.to_dict()})
+
+    async def respond_permission(
+        self,
+        request_id: str,
+        option_id: str | None = None,
+        cancelled: bool = False,
+    ) -> bool:
+        perm = self._pending_permissions.pop(request_id, None)
+        if not perm:
+            return False
+
+        if cancelled or not option_id:
+            result = {"outcome": {"outcome": "cancelled"}}
+        else:
+            result = {"outcome": {"outcome": "selected", "optionId": option_id}}
+
+        await self._write_json({"jsonrpc": "2.0", "id": perm.rpc_id, "result": result})
+        await self._broadcast(
+            {
+                "type": "permission_resolved",
+                "requestId": request_id,
+                "optionId": option_id,
+                "cancelled": cancelled,
+            }
+        )
+        return True
+
+    async def _handle_session_update(self, params: dict[str, Any]) -> None:
+        session_id = params.get("sessionId")
+        if self.active_session_id and session_id and session_id != self.active_session_id:
+            return
+
+        update = params.get("update") or {}
+        kind = update.get("sessionUpdate")
+
+        if kind == "current_mode_update":
+            mode_id = update.get("currentModeId")
+            if mode_id:
+                self.modes["currentModeId"] = mode_id
+            await self._broadcast({"type": "mode_update", "currentModeId": mode_id, "modes": self.modes})
+            return
+
+        if kind == "config_option_update":
+            opts = update.get("configOptions")
+            if isinstance(opts, list):
+                self.config_options = opts
+            await self._broadcast({"type": "config_update", "configOptions": self.config_options})
+            return
+
+        if kind == "available_commands_update":
+            cmds = update.get("availableCommands")
+            if isinstance(cmds, list):
+                self.available_commands = cmds
+            await self._broadcast({"type": "commands_update", "commands": self.available_commands})
+            return
+
+        if kind == "usage_update":
+            self.usage = {
+                "used": update.get("used", 0),
+                "size": update.get("size", 0),
+            }
+            await self._broadcast({"type": "usage_update", "usage": self.usage})
+            return
+
+        if kind == "session_info_update":
+            if "title" in update and update["title"]:
+                self.session_title = update["title"]
+            await self._broadcast({"type": "session_info", "title": self.session_title, "sessionId": session_id})
+            return
+
+        # Timeline content events (stored in self.timeline for reconnect sync)
+        if kind == "user_message_chunk":
+            content = update.get("content") or {}
+            text = content.get("text", "") if content.get("type") == "text" else ""
+            if text:
+                self._append_text_item("user", text)
+                if not self._loading_session:
+                    await self._broadcast({"type": "user_chunk", "text": text})
+            return
+
+        if kind == "agent_thought_chunk":
+            content = update.get("content") or {}
+            text = content.get("text", "") if content.get("type") == "text" else ""
+            if text:
+                self._append_text_item("thought", text)
+                if not self._loading_session:
+                    await self._broadcast({"type": "thought_chunk", "text": text})
+            return
+
+        if kind == "agent_message_chunk":
+            content = update.get("content") or {}
+            text = content.get("text", "") if content.get("type") == "text" else ""
+            if text:
+                self._append_text_item("assistant", text)
+                if not self._loading_session:
+                    await self._broadcast({"type": "assistant_chunk", "text": text})
+            return
+
+        if kind in ("tool_call", "tool_call_update"):
+            item = self._upsert_tool_call(update)
+            if not self._loading_session:
+                await self._broadcast({"type": "tool_call", "toolCall": item})
+            return
+
+        if kind == "plan":
+            entries = update.get("entries") or []
+            self._upsert_plan(entries)
+            if not self._loading_session:
+                await self._broadcast({"type": "plan_update", "entries": entries})
+            return
+
+    def _append_text_item(self, role: str, text: str) -> None:
+        if self.timeline and self.timeline[-1].get("type") == role:
+            self.timeline[-1]["text"] += text
+        else:
+            self.timeline.append({"type": role, "text": text})
+
+    def _upsert_plan(self, entries: list[dict[str, Any]]) -> None:
+        for item in reversed(self.timeline):
+            if item.get("type") == "plan":
+                item["entries"] = entries
+                return
+        self.timeline.append({"type": "plan", "entries": entries})
+
+    def _upsert_tool_call(self, update: dict[str, Any]) -> dict[str, Any]:
+        tc_id = update.get("toolCallId") or str(uuid.uuid4())
+        existing: dict[str, Any] | None = None
+        for item in reversed(self.timeline):
+            if item.get("type") == "tool_call" and item.get("toolCallId") == tc_id:
+                existing = item
+                break
+
+        if existing is None:
+            existing = {
+                "type": "tool_call",
+                "toolCallId": tc_id,
+                "name": update.get("name") or "",
+                "title": update.get("title") or update.get("name") or "Tool call",
+                "kind": update.get("kind") or "other",
+                "status": update.get("status") or "in_progress",
+                "args": update.get("args") or update.get("rawInput") or {},
+                "content": update.get("content") or [],
+                "locations": update.get("locations") or [],
+                "rawOutput": update.get("rawOutput"),
+            }
+            self.timeline.append(existing)
+        else:
+            for field_name in ("name", "title", "kind", "status"):
+                if update.get(field_name):
+                    existing[field_name] = update[field_name]
+            if update.get("args") or update.get("rawInput"):
+                existing["args"] = update.get("args") or update.get("rawInput")
+            if update.get("content"):
+                existing["content"] = update["content"]
+            if update.get("locations"):
+                existing["locations"] = update["locations"]
+            if "rawOutput" in update and update["rawOutput"] is not None:
+                existing["rawOutput"] = update["rawOutput"]
+        return existing
+
+    # ------------------------------------------------------------------
+    # High-level session operations
+    # ------------------------------------------------------------------
+
+    async def ensure_connected(self) -> None:
+        if not self.connected or not self._proc or self._proc.returncode is not None:
+            await self.start()
+
+    async def list_sessions(self) -> list[dict[str, Any]]:
+        await self.ensure_connected()
+        res = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
+        return res.get("sessions") or []
+
+    async def new_session(self, mode_id: str | None = None) -> dict[str, Any]:
+        async with self._session_lock:
+            return await self._new_session_locked(mode_id=mode_id)
+
+    async def _new_session_locked(self, mode_id: str | None = None) -> dict[str, Any]:
+        await self.ensure_connected()
+        if self.is_running and self.active_session_id:
+            await self.cancel_turn()
+
+        self.timeline.clear()
+        self._pending_permissions.clear()
+        self.usage = {}
+        self.session_title = "New Chat"
+
+        res = await self._request(
+            "session/new",
+            {"cwd": self.cwd, "mcpServers": []},
+            timeout=30.0,
+        )
+        self._apply_session_metadata(res)
+
+        desired_mode = mode_id or self.default_mode
+        if desired_mode and desired_mode != self.modes.get("currentModeId"):
+            avail = {m.get("id") for m in self.modes.get("availableModes", [])}
+            if desired_mode in avail:
+                try:
+                    await self.set_mode(desired_mode)
+                except Exception:
+                    logger.warning("Failed to apply default mode %s", desired_mode)
+
+        snap = self.snapshot()
+        await self._broadcast({"type": "state_sync", "state": snap})
+        return snap
+
+    async def delete_session(self, session_id: str) -> list[dict[str, Any]]:
+        sid = (session_id or "").strip()
+        if not _SESSION_ID_RE.match(sid):
+            raise ValueError("Invalid session ID")
+
+        async with self._session_lock:
+            await self.ensure_connected()
+            deleting_active = sid == self.active_session_id
+
+            if deleting_active:
+                if self.is_running:
+                    await self.cancel_turn()
+                session_caps = (
+                    self.agent_capabilities.get("sessionCapabilities")
+                    or self.agent_capabilities.get("session_capabilities")
+                    or {}
+                )
+                if isinstance(session_caps, dict) and "close" in session_caps:
+                    try:
+                        await self._request("session/close", {"sessionId": sid}, timeout=10.0)
+                    except Exception as exc:
+                        logger.debug("session/close before delete ignored: %s", exc)
+                self.active_session_id = None
+                self.timeline.clear()
+                self._pending_permissions.clear()
+                self.usage = {}
+                self.session_title = "New Chat"
+
+            cmd = [*self._default_clean_command(), sid]
+            proc_env = os.environ.copy()
+            if self.env:
+                proc_env.update(self.env)
+
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    *cmd,
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                    env=proc_env,
+                )
+                stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=30.0)
+            except asyncio.TimeoutError as exc:
+                raise RuntimeError("Timed out deleting conversation") from exc
+            except FileNotFoundError as exc:
+                raise RuntimeError(f"Delete command not found: {cmd[0]}") from exc
+
+            if proc.returncode != 0:
+                err_msg = (
+                    stderr_b.decode("utf-8", errors="replace").strip()
+                    or stdout_b.decode("utf-8", errors="replace").strip()
+                    or f"Failed to delete conversation (exit {proc.returncode})"
+                )
+                raise RuntimeError(err_msg)
+
+            sessions = await self.list_sessions()
+
+            # If ACP cached the deleted session in memory, recycle ACP cleanly when idle
+            if any(s.get("sessionId") == sid for s in sessions) and not self.is_running:
+                prev_active = self.active_session_id
+                prev_title = self.session_title
+                await self.restart()
+                if prev_active and prev_active != sid:
+                    try:
+                        self._loading_session = True
+                        res = await self._request(
+                            "session/load",
+                            {"sessionId": prev_active, "cwd": self.cwd, "mcpServers": []},
+                            timeout=30.0,
+                        )
+                        self.session_title = prev_title
+                        self._apply_session_metadata(res, fallback_session_id=prev_active)
+                    finally:
+                        self._loading_session = False
+                    await self._broadcast({"type": "state_sync", "state": self.snapshot()})
+                sessions = await self.list_sessions()
+
+            if deleting_active and not self.active_session_id:
+                await self._new_session_locked()
+
+            await self._broadcast({"type": "sessions_list", "sessions": sessions})
+            return sessions
+
+    async def load_session(self, session_id: str, title: str | None = None) -> dict[str, Any]:
+        async with self._session_lock:
+            await self.ensure_connected()
+            if self.is_running and self.active_session_id:
+                await self.cancel_turn()
+
+            self.timeline.clear()
+            self._pending_permissions.clear()
+            self.usage = {}
+            self.active_session_id = session_id
+            self.session_title = title or "Conversation"
+            self._loading_session = True
+            try:
+                res = await self._request(
+                    "session/load",
+                    {"sessionId": session_id, "cwd": self.cwd, "mcpServers": []},
+                    timeout=30.0,
+                )
+                self._apply_session_metadata(res, fallback_session_id=session_id)
+            finally:
+                self._loading_session = False
+
+            snap = self.snapshot()
+            await self._broadcast({"type": "state_sync", "state": snap})
+            return snap
+
+    def _apply_session_metadata(
+        self,
+        res: dict[str, Any],
+        fallback_session_id: str | None = None,
+    ) -> None:
+        self.active_session_id = res.get("sessionId") or fallback_session_id
+        if "modes" in res and isinstance(res["modes"], dict):
+            self.modes = res["modes"]
+        if "models" in res and isinstance(res["models"], dict):
+            self.models = res["models"]
+        if "configOptions" in res and isinstance(res["configOptions"], list):
+            self.config_options = res["configOptions"]
+
+    async def set_mode(self, mode_id: str) -> dict[str, Any]:
+        await self.ensure_connected()
+        if not self.active_session_id:
+            raise RuntimeError("No active session")
+        res = await self._request(
+            "session/set_mode",
+            {"sessionId": self.active_session_id, "modeId": mode_id},
+            timeout=15.0,
+        )
+        self.modes["currentModeId"] = mode_id
+        await self._broadcast({"type": "mode_update", "currentModeId": mode_id, "modes": self.modes})
+        return res
+
+    async def set_config_option(self, config_id: str, value: str) -> dict[str, Any]:
+        await self.ensure_connected()
+        if not self.active_session_id:
+            raise RuntimeError("No active session")
+        res = await self._request(
+            "session/set_config_option",
+            {"sessionId": self.active_session_id, "configId": config_id, "value": value},
+            timeout=15.0,
+        )
+        opts = res.get("configOptions")
+        if isinstance(opts, list):
+            self.config_options = opts
+            await self._broadcast({"type": "config_update", "configOptions": self.config_options})
+        return res
+
+    async def send_prompt(
+        self,
+        text: str,
+        images: list[dict[str, str]] | None = None,
+    ) -> None:
+        await self.ensure_connected()
+        if not self.active_session_id:
+            await self.new_session()
+        if self.is_running:
+            raise RuntimeError("A turn is already in progress. Tap Stop before sending another prompt.")
+
+        blocks: list[dict[str, Any]] = []
+        if text:
+            blocks.append({"type": "text", "text": text})
+        for img in images or []:
+            data = img.get("data")
+            mime = img.get("mimeType") or "image/jpeg"
+            if data:
+                blocks.append({"type": "image", "mimeType": mime, "data": data})
+        if not blocks:
+            return
+
+        # Record user turn immediately in timeline and notify clients
+        user_item: dict[str, Any] = {"type": "user", "text": text}
+        if images:
+            user_item["images"] = [
+                {"mimeType": img.get("mimeType", "image/jpeg"), "name": img.get("name", "image")}
+                for img in images
+            ]
+        self.timeline.append(user_item)
+        self.is_running = True
+        await self._broadcast({"type": "turn_start", "userItem": user_item})
+
+        async def _run_turn() -> None:
+            try:
+                res = await self._request(
+                    "session/prompt",
+                    {"sessionId": self.active_session_id, "prompt": blocks},
+                    timeout=None,
+                )
+                self.is_running = False
+                await self._broadcast(
+                    {
+                        "type": "turn_end",
+                        "stopReason": res.get("stopReason", "end_turn"),
+                        "usage": res.get("usage"),
+                    }
+                )
+            except asyncio.CancelledError:
+                self.is_running = False
+                await self._broadcast({"type": "turn_end", "stopReason": "cancelled"})
+            except Exception as exc:
+                self.is_running = False
+                err_text = str(exc)
+                logger.warning("Prompt failed: %s", err_text)
+                if self.auth_required or "auth" in err_text.lower() or "sign in" in err_text.lower():
+                    self.auth_required = True
+                    await self._broadcast({"type": "auth_required", "message": err_text})
+                await self._broadcast({"type": "turn_error", "error": err_text})
+
+        self._prompt_task = asyncio.create_task(_run_turn(), name="acp-prompt")
+
+    async def cancel_turn(self) -> None:
+        if not self.active_session_id or not self.connected:
+            return
+        # Cancel any pending permissions so the turn can unwind immediately
+        for req_id in list(self._pending_permissions.keys()):
+            try:
+                await self.respond_permission(req_id, cancelled=True)
+            except Exception:
+                pass
+        try:
+            await self._notify("session/cancel", {"sessionId": self.active_session_id})
+        except Exception:
+            logger.exception("Failed sending session/cancel")
+
+    def snapshot(self) -> dict[str, Any]:
+        return {
+            "connected": self.connected,
+            "agentInfo": self.agent_info,
+            "workingDir": self.cwd,
+            "sessionId": self.active_session_id,
+            "title": self.session_title,
+            "modes": self.modes,
+            "models": self.models,
+            "configOptions": self.config_options,
+            "availableCommands": self.available_commands,
+            "usage": self.usage,
+            "isRunning": self.is_running,
+            "authRequired": self.auth_required,
+            "lastError": self.last_error,
+            "timeline": self.timeline,
+            "pendingPermissions": [p.to_dict() for p in self._pending_permissions.values()],
+        }

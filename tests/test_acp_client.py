@@ -1,0 +1,319 @@
+"""Unit & live integration tests for ACPClient."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import shutil
+import sys
+import unittest
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parents[1] / "antigravity-mobile" / "app"
+sys.path.insert(0, str(APP_DIR))
+
+from acp_client import ACPClient  # noqa: E402
+
+FAKE_ACP_SERVER = r"""
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "Fake ACP", "version": "0.1.0"},
+                "agentCapabilities": {"loadSession": True},
+            },
+        })
+    elif method == "session/new":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "sess-1",
+                "modes": {
+                    "currentModeId": "default",
+                    "availableModes": [
+                        {"id": "default", "name": "Default"},
+                        {"id": "plan", "name": "Plan"},
+                    ],
+                },
+                "configOptions": [
+                    {
+                        "id": "model",
+                        "name": "Model",
+                        "currentValue": "gemini-4-neon",
+                        "options": [{"value": "gemini-4-neon", "name": "Gemini 4 Neon"}],
+                    },
+                    {
+                        "id": "thought_level",
+                        "name": "Thinking Level",
+                        "currentValue": "high",
+                        "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}],
+                    },
+                ],
+            },
+        })
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "sess-1",
+                "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{"name": "compact", "description": "Compact context"}],
+                },
+            },
+        })
+    elif method == "session/list":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessions": [{"sessionId": "sess-1", "title": "Kitchen Lights", "updatedAt": "2026-12-12T06:00:00Z"}]
+            },
+        })
+    elif method == "session/set_mode":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/set_config_option":
+        val = msg["params"]["value"]
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "configOptions": [
+                    {"id": "thought_level", "name": "Thinking Level", "currentValue": val, "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]}
+                ]
+            },
+        })
+    elif method == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Checking state..."}}}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-1", "name": "run_command", "args": {"CommandLine": "ha-api states --compact"}, "status": "in_progress"}}})
+        # Ask permission from client
+        send({
+            "jsonrpc": "2.0",
+            "id": "perm-99",
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": sid,
+                "toolCall": {"toolCallId": "tc-1", "name": "run_command", "title": "Run ha-api"},
+                "options": [
+                    {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                    {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+                ],
+            },
+        })
+        # Wait for client's permission response
+        perm_line = sys.stdin.readline()
+        perm_resp = json.loads(perm_line)
+        chosen = perm_resp.get("result", {}).get("outcome", {}).get("optionId", "cancelled")
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call_update", "toolCallId": "tc-1", "status": "completed", "rawOutput": "light.kitchen on"}}})
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"Approved via {chosen}: Kitchen light is on."}}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+"""
+
+
+class TestACPClientMock(unittest.IsolatedAsyncioTestCase):
+    async def test_full_prompt_and_permission_flow(self) -> None:
+        client = ACPClient(
+            cwd="/tmp",
+            command=[sys.executable, "-u", "-c", FAKE_ACP_SERVER],
+        )
+        events: list[dict] = []
+        perm_ready = asyncio.Event()
+        turn_done = asyncio.Event()
+
+        async def on_event(ev: dict) -> None:
+            events.append(ev)
+            if ev.get("type") == "permission_request":
+                perm_ready.set()
+            elif ev.get("type") == "turn_end":
+                turn_done.set()
+
+        unsub = client.subscribe(on_event)
+        try:
+            await client.start()
+            self.assertTrue(client.connected)
+            self.assertEqual(client.agent_info.get("name"), "Fake ACP")
+
+            snap = await client.new_session()
+            self.assertEqual(snap["sessionId"], "sess-1")
+
+            sessions = await client.list_sessions()
+            self.assertEqual(len(sessions), 1)
+            self.assertEqual(sessions[0]["title"], "Kitchen Lights")
+
+            await client.set_mode("plan")
+            self.assertEqual(client.modes["currentModeId"], "plan")
+
+            await client.set_config_option("thought_level", "low")
+            self.assertEqual(client.config_options[0]["currentValue"], "low")
+
+            await client.send_prompt("Is the kitchen light on?")
+            await asyncio.wait_for(perm_ready.wait(), timeout=5.0)
+
+            # Verify pending permission is included in reconnect snapshot
+            mid_snap = client.snapshot()
+            self.assertEqual(len(mid_snap["pendingPermissions"]), 1)
+            req_id = mid_snap["pendingPermissions"][0]["requestId"]
+
+            ok = await client.respond_permission(req_id, option_id="allow_once")
+            self.assertTrue(ok)
+
+            await asyncio.wait_for(turn_done.wait(), timeout=5.0)
+
+            final_snap = client.snapshot()
+            self.assertFalse(final_snap["isRunning"])
+            self.assertEqual(final_snap["pendingPermissions"], [])
+            roles = [item["type"] for item in final_snap["timeline"]]
+            self.assertEqual(roles, ["user", "thought", "tool_call", "assistant"])
+            self.assertIn("Approved via allow_once", final_snap["timeline"][-1]["text"])
+            self.assertEqual(final_snap["timeline"][2]["status"], "completed")
+        finally:
+            unsub()
+            await client.stop()
+
+    async def test_delete_session_flows(self) -> None:
+        import tempfile
+
+        fake_server = r"""
+import json, os, sys
+from pathlib import Path
+
+state_file = Path(os.environ["FAKE_STATE_FILE"])
+counter = 0
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    data = json.loads(state_file.read_text(encoding="utf-8"))
+
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "Fake ACP", "version": "0.1.0"},
+                "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"close": {}, "list": {}, "load": {}}},
+            },
+        })
+    elif method == "session/new":
+        counter += 1
+        sid = f"sess-new-{counter}"
+        data["sessions"].insert(0, {"sessionId": sid, "title": "New Chat", "updatedAt": "2026-12-12T06:05:00Z"})
+        state_file.write_text(json.dumps(data), encoding="utf-8")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}]}}})
+    elif method == "session/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessions": data["sessions"]}})
+    elif method == "session/close":
+        data["closed"].append(msg["params"]["sessionId"])
+        state_file.write_text(json.dumps(data), encoding="utf-8")
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+"""
+        fake_clean = r"""
+import json, os, sys
+from pathlib import Path
+
+sid = sys.argv[1]
+state_file = Path(os.environ["FAKE_STATE_FILE"])
+data = json.loads(state_file.read_text(encoding="utf-8"))
+data["cleaned"].append(sid)
+data["sessions"] = [s for s in data["sessions"] if s["sessionId"] != sid]
+state_file.write_text(json.dumps(data), encoding="utf-8")
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_path = Path(tmpdir) / "state.json"
+            state_path.write_text(
+                json.dumps(
+                    {
+                        "sessions": [
+                            {"sessionId": "sess-old-2", "title": "Old Chat", "updatedAt": "2026-12-12T05:00:00Z"}
+                        ],
+                        "closed": [],
+                        "cleaned": [],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {"FAKE_STATE_FILE": str(state_path)}
+            client = ACPClient(
+                cwd="/tmp",
+                command=[sys.executable, "-u", "-c", fake_server],
+                clean_command=[sys.executable, "-c", fake_clean],
+                env=env,
+            )
+            try:
+                await client.start()
+                snap = await client.new_session()
+                active_id = snap["sessionId"]
+                self.assertEqual(active_id, "sess-new-1")
+
+                # Reject invalid / flag-like session IDs
+                for bad_id in ("", "--older-than", "../etc/passwd", "bad id"):
+                    with self.assertRaises(ValueError):
+                        await client.delete_session(bad_id)
+
+                # Delete inactive session
+                remaining = await client.delete_session("sess-old-2")
+                self.assertEqual([s["sessionId"] for s in remaining], ["sess-new-1"])
+                self.assertEqual(client.active_session_id, "sess-new-1")
+
+                # Delete active session -> closes old session and opens a fresh one
+                await client.delete_session("sess-new-1")
+                self.assertEqual(client.active_session_id, "sess-new-2")
+                state_data = json.loads(state_path.read_text(encoding="utf-8"))
+                self.assertEqual(state_data["closed"], ["sess-new-1"])
+                self.assertEqual(state_data["cleaned"], ["sess-old-2", "sess-new-1"])
+            finally:
+                await client.stop()
+
+
+class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
+    @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")
+    async def test_live_acp_handshake_and_session_ops(self) -> None:
+        client = ACPClient(cwd="/homeassistant")
+        try:
+            init_res = await client.start()
+            self.assertTrue(client.connected)
+            self.assertIn("Antigravity", init_res.get("agentInfo", {}).get("name", ""))
+
+            snap = await client.new_session()
+            self.assertTrue(snap["sessionId"])
+            self.assertTrue(len(snap["configOptions"]) >= 2)
+            self.assertIn("availableModes", snap["modes"])
+
+            sessions = await client.list_sessions()
+            self.assertIsInstance(sessions, list)
+
+            await client.set_mode("plan")
+            self.assertEqual(client.modes.get("currentModeId"), "plan")
+        finally:
+            await client.stop()
+
+
+if __name__ == "__main__":
+    unittest.main()

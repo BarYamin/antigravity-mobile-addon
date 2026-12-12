@@ -1,0 +1,22 @@
+configuration:
+  agy_auto_update:
+    name: Auto-update Antigravity CLI
+    description: Check for Antigravity CLI (`agy`) updates in the background on add-on start.
+  working_directory:
+    name: Working Directory
+    description: Default directory opened by the Antigravity agent (normally `/homeassistant`).
+  execution_mode:
+    name: Default Execution Mode
+    description: Initial approval mode for new chats (`default`, `accept-edits`, `auto`, or `plan`).
+  enable_safety_hooks:
+    name: Enable HA Safety & Validation Hooks
+    description: Automatically back up YAML files before edits and run syntax checks afterward.
+  auto_backup_before_edit:
+    name: Auto-Backup YAML Before Edit
+    description: Save timestamped copies of edited YAML files to `/data/backups/`.
+  enable_terminal_tab:
+    name: Enable Terminal Fallback Tab
+    description: Run an internal `ttyd` shell accessible from the slide-out menu for OAuth sign-in or raw CLI access.
+  gemini_api_key:
+    name: Gemini API Key (Optional)
+    description: Leave empty to sign in interactively with your Google Account via the Terminal tab.
