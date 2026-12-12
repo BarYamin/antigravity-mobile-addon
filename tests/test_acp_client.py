@@ -470,6 +470,73 @@ else:
         with self.assertRaises(ValueError):
             await client.run_cli_info("rm -rf /", cli_prefix=[sys.executable, "-c", fake_cli])
 
+    async def test_switching_sessions_does_not_cancel_running_turn(self) -> None:
+        fake_concurrent_server = r"""
+import json, sys, threading, time
+
+lock = threading.Lock()
+cancelled = []
+
+def send(obj):
+    with lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+def run_slow_prompt(mid, sid):
+    time.sleep(0.35)
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Background done"}}}})
+    send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "Fake", "version": "0.1"}, "agentCapabilities": {"loadSession": True}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-a"}})
+    elif method == "session/load":
+        sid = msg["params"]["sessionId"]
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
+    elif method == "session/prompt":
+        sid = msg["params"]["sessionId"]
+        threading.Thread(target=run_slow_prompt, args=(mid, sid), daemon=True).start()
+    elif method == "session/cancel":
+        cancelled.append(msg["params"]["sessionId"])
+    elif method == "session/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessions": [{"sessionId": "sess-a", "title": "A"}, {"sessionId": "sess-b", "title": "B"}], "cancelled": cancelled}})
+"""
+        client = ACPClient(cwd="/tmp", command=[sys.executable, "-u", "-c", fake_concurrent_server])
+        try:
+            await client.start()
+            await client.new_session()
+            self.assertEqual(client.active_session_id, "sess-a")
+
+            # Start a slow turn on sess-a
+            await client.send_prompt("Do long task")
+            self.assertTrue(client.is_running)
+
+            # Switch to sess-b while sess-a is still running
+            snap_b = await client.load_session("sess-b", title="B")
+            self.assertEqual(snap_b["sessionId"], "sess-b")
+            self.assertFalse(snap_b["isRunning"])
+            self.assertIn("sess-a", snap_b["runningSessionIds"])
+
+            # Wait for sess-a's background task to finish cleanly
+            task_a = client._running_tasks.get("sess-a")
+            if task_a:
+                await asyncio.wait_for(task_a, timeout=3.0)
+            self.assertNotIn("sess-a", client._running_tasks)
+
+            # Confirm session/cancel was NEVER sent to ACP
+            res = await client._request("session/list", {"cwd": "/tmp"}, timeout=5.0)
+            self.assertEqual(res.get("cancelled"), [])
+        finally:
+            await client.stop()
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

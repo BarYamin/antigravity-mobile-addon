@@ -94,6 +94,7 @@
     loadingOlderHistory: false,
     pendingPermissions: [],
     sessions: [],
+    runningSessionIds: [],
     slashItems: [],
     slashIndex: 0,
     activeInfoCommand: null,
@@ -575,6 +576,10 @@
       case "local_command_result":
         renderLocalCommandResult(msg);
         break;
+      case "running_sessions":
+        state.runningSessionIds = Array.isArray(msg.runningSessionIds) ? msg.runningSessionIds : [];
+        renderSessions();
+        break;
     }
   }
 
@@ -587,6 +592,7 @@
     state.sessionId = s.sessionId || null;
     state.title = s.title || "New Chat";
     state.isRunning = Boolean(s.isRunning);
+    state.runningSessionIds = Array.isArray(s.runningSessionIds) ? s.runningSessionIds : [];
     state.modes = s.modes || {};
     state.turboMode = Boolean(s.turboMode);
     state.configOptions = s.configOptions || [];
@@ -795,7 +801,13 @@
       mainBtn.disabled = isDeleting;
       const title = document.createElement("div");
       title.className = "session-item-title";
-      title.textContent = s.title || "Untitled conversation";
+      if (state.runningSessionIds.includes(s.sessionId)) {
+        const runDot = document.createElement("span");
+        runDot.className = "session-running-dot";
+        runDot.title = "Working in background";
+        title.appendChild(runDot);
+      }
+      title.appendChild(document.createTextNode(s.title || "Untitled conversation"));
       const meta = document.createElement("div");
       meta.className = "session-item-meta";
       meta.textContent = formatRelativeTime(s.updatedAt);

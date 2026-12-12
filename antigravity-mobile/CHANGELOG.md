@@ -2,6 +2,10 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.0.8
+- Updated `icon.png` and `logo.png` to feature the Google Antigravity rainbow arch logo paired with a sleek mobile device
+- Fixed switching conversations (or starting a new chat) cancelling an actively running conversation — background sessions now keep running uninterrupted and display a pulsing indicator dot in the conversation drawer
+
 ## 1.0.7
 - Added Home Assistant App Store branding (`icon.png` and `logo.png`)
 - Added complete publication documentation (`README.md`, `DOCS.md`, `CHANGELOG.md`, `LICENSE`)

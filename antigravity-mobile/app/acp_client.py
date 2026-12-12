@@ -120,7 +120,6 @@ class ACPClient:
         self.config_options: list[dict[str, Any]] = []
         self.available_commands: list[dict[str, Any]] = []
         self.usage: dict[str, Any] = {}
-        self.is_running: bool = False
         self.auth_required: bool = False
         self.last_error: str | None = None
 
@@ -129,7 +128,15 @@ class ACPClient:
         self._tool_call_index: dict[str, dict[str, Any]] = {}
         self._steps_tool_call_ids: set[str] = set()
         self._loading_session: bool = False
-        self._prompt_task: asyncio.Task[None] | None = None
+        self._running_tasks: dict[str, asyncio.Task[None]] = {}
+
+    @property
+    def is_running(self) -> bool:
+        return bool(self.active_session_id and self.active_session_id in self._running_tasks)
+
+    @property
+    def has_any_running(self) -> bool:
+        return bool(self._running_tasks)
 
     @staticmethod
     def _default_command(default_mode: str = "default") -> list[str]:
@@ -310,15 +317,14 @@ class ACPClient:
         self._tool_call_index.clear()
         self._steps_tool_call_ids.clear()
         self._pending_permissions.clear()
-        self.is_running = False
         return await self.start()
 
     async def _cleanup_process(self) -> None:
         self.connected = False
-        self.is_running = False
-        if self._prompt_task and not self._prompt_task.done():
-            self._prompt_task.cancel()
-        self._prompt_task = None
+        for task in list(self._running_tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._running_tasks.clear()
 
         for fut in self._pending_requests.values():
             if not fut.done():
@@ -424,7 +430,7 @@ class ACPClient:
         finally:
             was_connected = self.connected
             self.connected = False
-            self.is_running = False
+            self._running_tasks.clear()
             for fut in self._pending_requests.values():
                 if not fut.done():
                     fut.set_exception(ConnectionError("ACP subprocess exited"))
@@ -753,13 +759,11 @@ class ACPClient:
 
     async def _new_session_locked(self, mode_id: str | None = None) -> dict[str, Any]:
         await self.ensure_connected()
-        if self.is_running and self.active_session_id:
-            await self.cancel_turn()
 
+        # Keep any in-flight turns on previous sessions running in the background
         self.timeline.clear()
         self._tool_call_index.clear()
         self._steps_tool_call_ids.clear()
-        self._pending_permissions.clear()
         self.usage = {}
         self.session_title = "New Chat"
 
@@ -792,9 +796,10 @@ class ACPClient:
             await self.ensure_connected()
             deleting_active = sid == self.active_session_id
 
-            if deleting_active:
-                if self.is_running:
-                    await self.cancel_turn()
+            if sid in self._running_tasks:
+                await self.cancel_turn(session_id=sid)
+
+            if deleting_active or sid in self._running_tasks:
                 session_caps = (
                     self.agent_capabilities.get("sessionCapabilities")
                     or self.agent_capabilities.get("session_capabilities")
@@ -805,10 +810,12 @@ class ACPClient:
                         await self._request("session/close", {"sessionId": sid}, timeout=10.0)
                     except Exception as exc:
                         logger.debug("session/close before delete ignored: %s", exc)
+
+            if deleting_active:
                 self.active_session_id = None
                 self.timeline.clear()
                 self._tool_call_index.clear()
-                self._pending_permissions.clear()
+                self._steps_tool_call_ids.clear()
                 self.usage = {}
                 self.session_title = "New Chat"
 
@@ -841,7 +848,7 @@ class ACPClient:
             sessions = await self.list_sessions()
 
             # If ACP cached the deleted session in memory, recycle ACP cleanly when idle
-            if any(s.get("sessionId") == sid for s in sessions) and not self.is_running:
+            if any(s.get("sessionId") == sid for s in sessions) and not self.has_any_running:
                 prev_active = self.active_session_id
                 prev_title = self.session_title
                 await self.restart()
@@ -869,12 +876,11 @@ class ACPClient:
     async def load_session(self, session_id: str, title: str | None = None) -> dict[str, Any]:
         async with self._session_lock:
             await self.ensure_connected()
-            if self.is_running and self.active_session_id:
-                await self.cancel_turn()
 
+            # Do NOT cancel in-flight work on the previous session; let it finish in background
             self.timeline.clear()
             self._tool_call_index.clear()
-            self._pending_permissions.clear()
+            self._steps_tool_call_ids.clear()
             self.usage = {}
             self.active_session_id = session_id
             self.session_title = title or "Conversation"
@@ -956,6 +962,9 @@ class ACPClient:
         if not blocks:
             return
 
+        sid = self.active_session_id
+        assert sid is not None
+
         # Record user turn immediately in timeline and notify clients
         user_item: dict[str, Any] = {"type": "user", "text": text}
         if images:
@@ -964,49 +973,67 @@ class ACPClient:
                 for img in images
             ]
         self.timeline.append(user_item)
-        self.is_running = True
-        await self._broadcast({"type": "turn_start", "userItem": user_item})
 
         async def _run_turn() -> None:
             try:
                 res = await self._request(
                     "session/prompt",
-                    {"sessionId": self.active_session_id, "prompt": blocks},
+                    {"sessionId": sid, "prompt": blocks},
                     timeout=None,
                 )
-                self.is_running = False
+                self._running_tasks.pop(sid, None)
                 await self._broadcast(
-                    {
-                        "type": "turn_end",
-                        "stopReason": res.get("stopReason", "end_turn"),
-                        "usage": res.get("usage"),
-                    }
+                    {"type": "running_sessions", "runningSessionIds": list(self._running_tasks.keys())}
                 )
+                if sid == self.active_session_id:
+                    await self._broadcast(
+                        {
+                            "type": "turn_end",
+                            "sessionId": sid,
+                            "stopReason": res.get("stopReason", "end_turn"),
+                            "usage": res.get("usage"),
+                        }
+                    )
             except asyncio.CancelledError:
-                self.is_running = False
-                await self._broadcast({"type": "turn_end", "stopReason": "cancelled"})
+                self._running_tasks.pop(sid, None)
+                await self._broadcast(
+                    {"type": "running_sessions", "runningSessionIds": list(self._running_tasks.keys())}
+                )
+                if sid == self.active_session_id:
+                    await self._broadcast({"type": "turn_end", "sessionId": sid, "stopReason": "cancelled"})
             except Exception as exc:
-                self.is_running = False
+                self._running_tasks.pop(sid, None)
+                await self._broadcast(
+                    {"type": "running_sessions", "runningSessionIds": list(self._running_tasks.keys())}
+                )
                 err_text = str(exc)
-                logger.warning("Prompt failed: %s", err_text)
+                logger.warning("Prompt failed on session %s: %s", sid, err_text)
                 if self.auth_required or "auth" in err_text.lower() or "sign in" in err_text.lower():
                     self.auth_required = True
                     await self._broadcast({"type": "auth_required", "message": err_text})
-                await self._broadcast({"type": "turn_error", "error": err_text})
+                if sid == self.active_session_id:
+                    await self._broadcast({"type": "turn_error", "sessionId": sid, "error": err_text})
 
-        self._prompt_task = asyncio.create_task(_run_turn(), name="acp-prompt")
+        task = asyncio.create_task(_run_turn(), name=f"acp-prompt-{sid[:8]}")
+        self._running_tasks[sid] = task
+        await self._broadcast({"type": "turn_start", "sessionId": sid, "userItem": user_item})
+        await self._broadcast(
+            {"type": "running_sessions", "runningSessionIds": list(self._running_tasks.keys())}
+        )
 
-    async def cancel_turn(self) -> None:
-        if not self.active_session_id or not self.connected:
+    async def cancel_turn(self, session_id: str | None = None) -> None:
+        target_sid = session_id or self.active_session_id
+        if not target_sid or not self.connected:
             return
-        # Cancel any pending permissions so the turn can unwind immediately
-        for req_id in list(self._pending_permissions.keys()):
-            try:
-                await self.respond_permission(req_id, cancelled=True)
-            except Exception:
-                pass
+        # Cancel any pending permissions for this session so the turn can unwind immediately
+        for req_id, perm in list(self._pending_permissions.items()):
+            if perm.session_id == target_sid or not perm.session_id:
+                try:
+                    await self.respond_permission(req_id, cancelled=True)
+                except Exception:
+                    pass
         try:
-            await self._notify("session/cancel", {"sessionId": self.active_session_id})
+            await self._notify("session/cancel", {"sessionId": target_sid})
         except Exception:
             logger.exception("Failed sending session/cancel")
 
@@ -1064,10 +1091,15 @@ class ACPClient:
             "availableCommands": self.available_commands,
             "usage": self.usage,
             "isRunning": self.is_running,
+            "runningSessionIds": list(self._running_tasks.keys()),
             "authRequired": self.auth_required,
             "lastError": self.last_error,
             "timeline": window,
             "timelineOffset": offset,
             "timelineTotal": len(self.timeline),
-            "pendingPermissions": [p.to_dict() for p in self._pending_permissions.values()],
+            "pendingPermissions": [
+                p.to_dict()
+                for p in self._pending_permissions.values()
+                if not p.session_id or p.session_id == self.active_session_id
+            ],
         }
