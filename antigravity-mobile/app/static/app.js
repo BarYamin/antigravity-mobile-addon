@@ -87,6 +87,7 @@
     title: "New Chat",
     isRunning: false,
     modes: {},
+    allowTurbo: false,
     turboMode: false,
     configOptions: [],
     availableCommands: [],
@@ -505,6 +506,7 @@
       case "mode_update":
         if (msg.modes) state.modes = msg.modes;
         if (msg.currentModeId) state.modes.currentModeId = msg.currentModeId;
+        if (typeof msg.turboMode === "boolean") state.turboMode = msg.turboMode;
         renderControls();
         break;
       case "config_update":
@@ -644,6 +646,7 @@
     state.waitingSessionIds = Array.isArray(s.waitingSessionIds) ? s.waitingSessionIds : [];
     state.unreadSessionIds = Array.isArray(s.unreadSessionIds) ? s.unreadSessionIds : [];
     state.modes = s.modes || {};
+    state.allowTurbo = Boolean(s.allowTurbo);
     state.turboMode = Boolean(s.turboMode);
     state.configOptions = s.configOptions || [];
     state.availableCommands = s.availableCommands || [];
@@ -747,28 +750,28 @@
       modeOpt && modeOpt.options
         ? modeOpt.options
         : (state.modes.availableModes || []).map((m) => ({ value: m.id, name: m.name }));
-    const modeOptions = rawModeOptions.map((m) =>
-      state.turboMode && m.value === "default"
-        ? { ...m, name: "⚡ Turbo" }
-        : m
-    );
-    const currentMode =
+    const modeOptions = rawModeOptions.map((m) => ({ ...m }));
+    if (state.allowTurbo && !modeOptions.some((m) => m.value === "turbo")) {
+      modeOptions.push({ value: "turbo", name: "⚡ Turbo" });
+    }
+    const rawCurrentMode =
       (modeOpt && modeOpt.currentValue) || state.modes.currentModeId || "default";
-    populateSelect(els.selectMode, modeOptions, currentMode);
+    const isTurboActive = state.turboMode && rawCurrentMode !== "plan";
+    const effectiveMode = isTurboActive ? "turbo" : rawCurrentMode;
+    populateSelect(els.selectMode, modeOptions, effectiveMode);
 
     const activeModelObj = (modelOpt?.options || []).find((o) => o.value === modelOpt?.currentValue);
     const activeThinkObj = (thinkOpt?.options || []).find((o) => o.value === thinkOpt?.currentValue);
-    const activeModeObj = modeOptions.find((o) => o.value === currentMode);
+    const activeModeObj = modeOptions.find((o) => o.value === effectiveMode);
 
     const modelText = activeModelObj ? activeModelObj.name : "Model";
     const thinkShort = activeThinkObj ? ` · ${activeThinkObj.name}` : "";
     els.pillModel.textContent = modelText + thinkShort;
-    const isTurboActive = state.turboMode && currentMode !== "plan";
     els.pillMode.textContent = isTurboActive
       ? "⚡ Turbo"
       : activeModeObj
       ? activeModeObj.name
-      : currentMode;
+      : effectiveMode;
     els.pillMode.classList.toggle("turbo", isTurboActive);
     updateControlsSummaryMeta();
   }
@@ -810,7 +813,13 @@
   });
 
   els.selectMode.addEventListener("change", () => {
-    sendWS({ type: "set_mode", modeId: els.selectMode.value });
+    const chosen = els.selectMode.value;
+    if (chosen === "turbo" && !state.turboMode) {
+      showToast("Switching to ⚡ Turbo…");
+    } else if (state.turboMode && chosen !== "plan" && chosen !== "turbo") {
+      showToast("Switching out of Turbo…");
+    }
+    sendWS({ type: "set_mode", modeId: chosen });
   });
 
   function renderUsage() {

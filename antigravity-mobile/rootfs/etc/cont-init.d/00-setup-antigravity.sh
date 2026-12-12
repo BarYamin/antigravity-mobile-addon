@@ -94,6 +94,7 @@ fi
 GEMINI_API_KEY_VAL=$(bashio::config 'gemini_api_key')
 AUTO_BACKUP_VAL=$(bashio::config 'auto_backup_before_edit')
 EXEC_MODE_VAL=$(bashio::config 'execution_mode')
+ALLOW_TURBO_VAL=$(bashio::config 'allow_turbo_mode')
 WORK_DIR_VAL=$(bashio::config 'working_directory')
 TERMINAL_TAB_VAL=$(bashio::config 'enable_terminal_tab')
 
@@ -114,6 +115,7 @@ export SUPERVISOR_TOKEN="${SUPERVISOR_TOKEN:-}"
 export HASSIO_TOKEN="${SUPERVISOR_TOKEN:-}"
 export HA_AUTO_BACKUP="${AUTO_BACKUP_VAL}"
 export AGY_DEFAULT_MODE="${EXEC_MODE_VAL}"
+export AGY_ALLOW_TURBO="${ALLOW_TURBO_VAL:-false}"
 export AGY_WORK_DIR="${WORK_DIR_VAL}"
 export AGY_ENABLE_TERMINAL="${TERMINAL_TAB_VAL}"
 EOF

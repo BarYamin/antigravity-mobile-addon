@@ -681,6 +681,85 @@ for raw in sys.stdin:
             finally:
                 await client2.stop()
 
+    async def test_opt_in_turbo_mode_toggle(self) -> None:
+        fake_server = r"""
+import json, sys
+
+skip = "--dangerously-skip-permissions" in sys.argv
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "Fake", "version": "0.1"}, "agentCapabilities": {"loadSession": True}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "sessionId": "sess-1",
+            "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "accept-edits", "name": "Accept edits"}, {"id": "plan", "name": "Plan"}]},
+        }})
+    elif method == "session/load":
+        send({"jsonrpc": "2.0", "id": mid, "result": {
+            "sessionId": msg["params"]["sessionId"],
+            "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "accept-edits", "name": "Accept edits"}, {"id": "plan", "name": "Plan"}]},
+        }})
+    elif method == "session/set_mode":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"skipFlag": skip}})
+"""
+        # 1. Default (allow_turbo=False) refuses turbo even if default_mode="turbo"
+        c_safe = ACPClient(
+            cwd="/tmp",
+            command=[sys.executable, "-u", "-c", fake_server],
+            default_mode="turbo",
+            allow_turbo=False,
+        )
+        try:
+            await c_safe.start()
+            snap = await c_safe.new_session()
+            self.assertFalse(snap["allowTurbo"])
+            self.assertFalse(snap["turboMode"])
+            self.assertNotIn("--dangerously-skip-permissions", c_safe.command)
+            with self.assertRaises(RuntimeError):
+                await c_safe.set_mode("turbo")
+        finally:
+            await c_safe.stop()
+
+        # 2. Opted in (allow_turbo=True) allows live switching default -> turbo -> plan -> default
+        c_opt = ACPClient(
+            cwd="/tmp",
+            command=[sys.executable, "-u", "-c", fake_server],
+            default_mode="default",
+            allow_turbo=True,
+        )
+        try:
+            await c_opt.start()
+            snap = await c_opt.new_session()
+            self.assertTrue(snap["allowTurbo"])
+            self.assertFalse(snap["turboMode"])
+
+            await c_opt.set_mode("turbo")
+            self.assertTrue(c_opt.snapshot()["turboMode"])
+            self.assertIn("--dangerously-skip-permissions", c_opt.command)
+            self.assertEqual(c_opt.active_session_id, "sess-1")
+
+            await c_opt.set_mode("plan")
+            self.assertEqual(c_opt.modes["currentModeId"], "plan")
+            self.assertIn("--dangerously-skip-permissions", c_opt.command)
+
+            await c_opt.set_mode("default")
+            self.assertFalse(c_opt.snapshot()["turboMode"])
+            self.assertNotIn("--dangerously-skip-permissions", c_opt.command)
+            self.assertEqual(c_opt.active_session_id, "sess-1")
+        finally:
+            await c_opt.stop()
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

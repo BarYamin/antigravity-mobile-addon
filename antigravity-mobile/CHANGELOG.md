@@ -2,6 +2,10 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.0.14
+- Made **`⚡ Turbo`** mode strictly opt-in via a new **`allow_turbo_mode`** toggle in Home Assistant App Configuration (`false` by default)
+- When `allow_turbo_mode: true` is enabled, **`⚡ Turbo`** appears alongside **`Default`**, **`Accept edits`**, and **`Plan`** in the Mode dropdown and can be toggled live (automatically restarting ACP and keeping your active conversation loaded)
+
 ## 1.0.13
 - Collapsed **Session Controls** and **Tools & Settings** in the slide-out drawer by default to give much more vertical space to the Conversations list (with a live mode/context summary on the collapsed header and auto-expand when tapping top-bar pills or running `/model` / `/mode`)
 

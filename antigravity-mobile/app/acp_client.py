@@ -108,10 +108,25 @@ class ACPClient:
         default_mode: str = "default",
         clean_command: list[str] | None = None,
         meta_path: str | Path | None = None,
+        allow_turbo: bool = False,
     ) -> None:
         self.cwd = cwd
+        self.allow_turbo = bool(allow_turbo)
         self.default_mode = default_mode
-        self.command = command or self._default_command(default_mode)
+        if default_mode == "turbo" and not self.allow_turbo:
+            logger.warning(
+                "execution_mode is 'turbo' but allow_turbo_mode is false; starting safely in 'default' mode."
+            )
+            self.default_mode = "default"
+        self._base_command = (
+            [arg for arg in command if arg != "--dangerously-skip-permissions"]
+            if command is not None
+            else self._default_base_command()
+        )
+        self._turbo_active = (
+            self.allow_turbo and self.default_mode == "turbo"
+        ) or (command is not None and "--dangerously-skip-permissions" in command)
+        self.command = self._build_command()
         self.env = env
         self.clean_command = clean_command
         self.meta_path: Path = self._resolve_meta_path(meta_path)
@@ -262,13 +277,15 @@ class ACPClient:
         return enriched
 
     @staticmethod
-    def _default_command(default_mode: str = "default") -> list[str]:
+    def _default_base_command() -> list[str]:
         raw = os.environ.get("AGY_ACP_CMD", "").strip()
         if raw:
-            cmd = shlex.split(raw)
-        else:
-            cmd = ["agy", "acp"]
-        if default_mode == "turbo" and "--dangerously-skip-permissions" not in cmd:
+            return [arg for arg in shlex.split(raw) if arg != "--dangerously-skip-permissions"]
+        return ["agy", "acp"]
+
+    def _build_command(self) -> list[str]:
+        cmd = list(self._base_command)
+        if self._turbo_active and "--dangerously-skip-permissions" not in cmd:
             cmd.append("--dangerously-skip-permissions")
         return cmd
 
@@ -1191,13 +1208,72 @@ class ACPClient:
         await self.ensure_connected()
         if not self.active_session_id:
             raise RuntimeError("No active session")
+
+        if mode_id == "turbo":
+            if not self.allow_turbo:
+                raise RuntimeError(
+                    "Turbo mode is disabled. Enable allow_turbo_mode in Home Assistant app Configuration."
+                )
+            if self._turbo_active:
+                res = await self._request(
+                    "session/set_mode",
+                    {"sessionId": self.active_session_id, "modeId": "default"},
+                    timeout=15.0,
+                )
+                self.modes["currentModeId"] = "default"
+                await self._broadcast(
+                    {"type": "mode_update", "currentModeId": "default", "modes": self.modes, "turboMode": True}
+                )
+                return res
+
+            if self.has_any_running:
+                raise RuntimeError("Wait for running conversations to finish before enabling Turbo mode.")
+            prev_sid = self.active_session_id
+            prev_title = self.session_title
+            self._turbo_active = True
+            self.command = self._build_command()
+            await self.restart()
+            if prev_sid:
+                await self.load_session(prev_sid, title=prev_title)
+            else:
+                await self.new_session()
+            return {"turboMode": True}
+
+        # Switching out of Turbo into Default or Accept Edits requires restarting ACP without the flag
+        if self._turbo_active and mode_id != "plan":
+            if self.has_any_running:
+                raise RuntimeError("Wait for running conversations to finish before disabling Turbo mode.")
+            prev_sid = self.active_session_id
+            prev_title = self.session_title
+            self._turbo_active = False
+            self.command = self._build_command()
+            await self.restart()
+            if prev_sid:
+                await self.load_session(prev_sid, title=prev_title)
+            else:
+                await self.new_session()
+            if mode_id != "default" and self.active_session_id:
+                res = await self._request(
+                    "session/set_mode",
+                    {"sessionId": self.active_session_id, "modeId": mode_id},
+                    timeout=15.0,
+                )
+                self.modes["currentModeId"] = mode_id
+                await self._broadcast(
+                    {"type": "mode_update", "currentModeId": mode_id, "modes": self.modes, "turboMode": False}
+                )
+                return res
+            return {"turboMode": False}
+
         res = await self._request(
             "session/set_mode",
             {"sessionId": self.active_session_id, "modeId": mode_id},
             timeout=15.0,
         )
         self.modes["currentModeId"] = mode_id
-        await self._broadcast({"type": "mode_update", "currentModeId": mode_id, "modes": self.modes})
+        await self._broadcast(
+            {"type": "mode_update", "currentModeId": mode_id, "modes": self.modes, "turboMode": self._turbo_active}
+        )
         return res
 
     async def set_config_option(self, config_id: str, value: str) -> dict[str, Any]:
@@ -1361,7 +1437,8 @@ class ACPClient:
             "sessionId": self.active_session_id,
             "title": self.session_title,
             "modes": self.modes,
-            "turboMode": "--dangerously-skip-permissions" in self.command,
+            "allowTurbo": self.allow_turbo,
+            "turboMode": self._turbo_active,
             "models": self.models,
             "configOptions": self.config_options,
             "availableCommands": self.available_commands,

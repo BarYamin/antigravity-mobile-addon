@@ -7,7 +7,10 @@ configuration:
     description: Default directory opened by the Antigravity agent (normally `/homeassistant`).
   execution_mode:
     name: Default Execution Mode
-    description: Initial approval mode for new chats (`default`, `accept-edits`, `auto`, `turbo` for zero-prompt container execution without nested sandbox, or `plan`).
+    description: Initial approval mode for new chats (`default`, `accept-edits`, `auto`, `turbo` if opt-in is enabled below, or `plan`).
+  allow_turbo_mode:
+    name: Allow Turbo Mode (Auto-Approve)
+    description: Opt-in toggle that enables `⚡ Turbo` (`--dangerously-skip-permissions`) in the chat Mode menu and config. When disabled (default), all commands and edits follow standard approval prompts.
   enable_safety_hooks:
     name: Enable HA Safety & Validation Hooks
     description: Automatically back up YAML files before edits and run syntax checks afterward.

@@ -85,7 +85,8 @@ Click the **Add Repository** badge at the top of this README, or manually add th
 | --- | --- | --- |
 | `agy_auto_update` | `true` | Background check for `agy` CLI updates on startup |
 | `working_directory` | `/homeassistant` | Default agent workspace directory |
-| `execution_mode` | `default` | `default`, `accept-edits`, `auto`, `turbo` (`--dangerously-skip-permissions`), or `plan` |
+| `execution_mode` | `default` | `default`, `accept-edits`, `auto`, `turbo` (requires `allow_turbo_mode: true`), or `plan` |
+| `allow_turbo_mode` | `false` | Opt-in toggle to enable **`⚡ Turbo`** (`--dangerously-skip-permissions`) in the UI Mode menu and config |
 | `enable_safety_hooks` | `true` | Enables pre-edit YAML backup and post-edit validation hooks |
 | `auto_backup_before_edit` | `true` | Saves timestamped YAML backups under `/data/backups/` |
 | `enable_terminal_tab` | `true` | Enables the internal fallback `ttyd` terminal tab |
@@ -98,7 +99,7 @@ Click the **Add Repository** badge at the top of this README, or manually add th
 - **Google account / API key required**: Requires a Google account with Google Antigravity access or a `GEMINI_API_KEY`. The `agy` CLI is downloaded from `antigravity.google` during image build and startup.
 - **Supported architectures**: `amd64` and `aarch64` only (`armv7`/`armhf`/`i386` are not supported by upstream `agy`).
 - **Nested `sbox` terminal sandbox disabled in Docker**: Home Assistant OS's Docker AppArmor/seccomp profile blocks nested Linux user namespaces used by `agy`'s internal `sbox` helper. Antigravity Mobile sets `"enableTerminalSandbox": false` on startup so commands run reliably inside the Home Assistant container without Unix socket resets.
-- **`turbo` mode privileges**: Setting `execution_mode: turbo` passes `--dangerously-skip-permissions` to `agy acp` for zero-prompt execution. Use `default` or `accept-edits` if you prefer per-command approval cards.
+- **`turbo` mode is opt-in**: Disabled by default (`allow_turbo_mode: false`). Only when you explicitly enable `allow_turbo_mode: true` in Home Assistant app Configuration does **`⚡ Turbo`** (`--dangerously-skip-permissions`) become available in the Mode dropdown and startup config. Keep it off (or use `default` / `accept-edits`) if you prefer interactive approval cards.
 - **Conversation deletion only (no archiving)**: `agy acp` and `agy` CLI do not expose a native archive command; removing a conversation in the drawer permanently deletes it via `agy conversations clean --yes <id>`.
 - **Large conversation windowing**: Initial load windows timelines to ≤80 items / ~900 KB (with 8 KB field truncation) to stay safely below HA Ingress's ~4 MiB WebSocket frame limit. Use **"Load earlier messages"** at the top of the chat to page backward; Antigravity's model context still holds the full conversation.
 - **Privileged HA access**: Uses `homeassistant_api: true`, `hassio_api: true` (`hassio_role: manager`), and `/homeassistant` read/write access to manage your configuration and call HA APIs. Built-in guardrails protect `secrets.yaml`, `.storage/`, and the recorder database.

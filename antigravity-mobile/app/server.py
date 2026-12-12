@@ -52,7 +52,8 @@ def create_app(
 ) -> web.Application:
     work_dir = os.environ.get("AGY_WORK_DIR", "/homeassistant")
     default_mode = os.environ.get("AGY_DEFAULT_MODE", "default")
-    client = acp or ACPClient(cwd=work_dir, default_mode=default_mode)
+    allow_turbo = os.environ.get("AGY_ALLOW_TURBO", "false").strip().lower() == "true"
+    client = acp or ACPClient(cwd=work_dir, default_mode=default_mode, allow_turbo=allow_turbo)
     login_mgr = LoginManager()
     if ttyd_url is None:
         ttyd_url = os.environ.get("TTYD_UPSTREAM", "http://127.0.0.1:7682")

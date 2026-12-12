@@ -26,7 +26,8 @@
 | --- | --- | --- | --- |
 | `agy_auto_update` | `bool` | `true` | Checks for Antigravity CLI (`agy`) updates in the background when the app starts. |
 | `working_directory` | `str` | `/homeassistant` | Default workspace directory opened by the Antigravity agent. |
-| `execution_mode` | `list` | `default` | Initial approval mode for new sessions: `default`, `accept-edits`, `auto`, `turbo`, or `plan`. |
+| `execution_mode` | `list` | `default` | Initial approval mode for new sessions: `default`, `accept-edits`, `auto`, `turbo` (when `allow_turbo_mode` is enabled), or `plan`. |
+| `allow_turbo_mode` | `bool` | `false` | Opt-in toggle that enables **`⚡ Turbo`** (`--dangerously-skip-permissions`) in the chat Mode selector and config. |
 | `enable_safety_hooks` | `bool` | `true` | Enables Home Assistant YAML safety & validation hooks (backs up YAML before edits and runs checks afterward). |
 | `auto_backup_before_edit` | `bool` | `true` | Saves timestamped copies of edited YAML files to `/data/backups/`. |
 | `enable_terminal_tab` | `bool` | `true` | Runs an internal `ttyd` web terminal proxied inside the UI (accessible via **☰ → Terminal** or `/terminal`). |
@@ -36,7 +37,7 @@
 - **`default`**: Prompts for approval before running commands or editing files.
 - **`accept-edits`**: Automatically approves file edits inside the workspace while still asking before shell commands.
 - **`auto`**: Uses `agy`'s built-in auto mode (note: `agy` automatically enables nested sandboxing in `auto`, which is restricted inside HA OS containers — prefer `turbo` for zero-prompt container execution).
-- **`turbo`**: Launches `agy acp --dangerously-skip-permissions` with nested `sbox` disabled (`enableTerminalSandbox: false`), providing smooth zero-prompt execution inside the Home Assistant container. Displays **`⚡ Turbo`** in the top bar.
+- **`turbo` (opt-in)**: Requires **`allow_turbo_mode: true`** in Configuration. Launches `agy acp --dangerously-skip-permissions` with nested `sbox` disabled (`enableTerminalSandbox: false`), providing smooth zero-prompt execution inside the Home Assistant container. Once opted in, you can switch live between `Default`, `Accept edits`, `Plan`, and **`⚡ Turbo`** right from the Mode dropdown.
 - **`plan`**: Read-only planning mode before making any changes.
 
 ---
