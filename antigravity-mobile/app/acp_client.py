@@ -147,11 +147,15 @@ class ACPClient:
         self._loading_session_id: str | None = None
         self._running_tasks: dict[str, asyncio.Task[None]] = {}
         self._unread_sessions: set[str] = set()
+        self._awaiting_input_sessions: set[str] = set()
 
     def _waiting_session_ids(self) -> list[str]:
         ids: list[str] = []
         for p in self._pending_permissions.values():
             sid = p.session_id
+            if sid and sid not in ids:
+                ids.append(sid)
+        for sid in self._awaiting_input_sessions:
             if sid and sid not in ids:
                 ids.append(sid)
         return ids
@@ -383,6 +387,7 @@ class ACPClient:
                 task.cancel()
         self._running_tasks.clear()
         self._unread_sessions.clear()
+        self._awaiting_input_sessions.clear()
         self._session_states.clear()
 
         for fut in self._pending_requests.values():
@@ -655,6 +660,8 @@ class ACPClient:
             content = update.get("content") or {}
             text = content.get("text", "") if content.get("type") == "text" else ""
             if text:
+                if session_id:
+                    self._awaiting_input_sessions.discard(session_id)
                 self._append_text_item("user", text, state=st)
                 if should_broadcast:
                     await self._broadcast({"type": "user_chunk", "text": text})
@@ -687,6 +694,10 @@ class ACPClient:
                         await self._broadcast({"type": "plan_update", "entries": compacted})
                 return
             item = self._upsert_tool_call(update, state=st)
+            if session_id and "ask_question" in str(item.get("name") or "").lower():
+                self._awaiting_input_sessions.add(session_id)
+                if self._loading_session_id != session_id:
+                    await self._broadcast_session_statuses()
             if should_broadcast:
                 await self._broadcast({"type": "tool_call", "toolCall": item})
             return
@@ -915,6 +926,7 @@ class ACPClient:
 
             self._session_states.pop(sid, None)
             self._unread_sessions.discard(sid)
+            self._awaiting_input_sessions.discard(sid)
             if deleting_active:
                 self.active_session_id = None
                 self.usage = {}
@@ -1103,6 +1115,7 @@ class ACPClient:
         sid = self.active_session_id
         assert sid is not None
         self._unread_sessions.discard(sid)
+        self._awaiting_input_sessions.discard(sid)
         st = self._session_states.setdefault(sid, SessionState(session_id=sid, title=self.session_title or "New Chat"))
         st.last_accessed = time.time()
 
@@ -1124,7 +1137,7 @@ class ACPClient:
                     timeout=None,
                 )
                 self._running_tasks.pop(sid, None)
-                if sid != self.active_session_id:
+                if sid != self.active_session_id and sid not in self._awaiting_input_sessions:
                     self._unread_sessions.add(sid)
                 await self._broadcast_session_statuses()
                 if sid == self.active_session_id:

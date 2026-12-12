@@ -581,6 +581,34 @@ for raw in sys.stdin:
         self.assertNotIn("sess-a", snap_a["unreadSessionIds"])
         self.assertEqual(len(snap_a["pendingPermissions"]), 1)
 
+        # Verify ask_question tool_call marks session as waiting for input until user replies
+        client._pending_permissions.clear()
+        await client._handle_session_update(
+            {
+                "sessionId": "sess-a",
+                "update": {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "tc-ask-1",
+                    "name": "ask_question",
+                    "status": "completed",
+                    "args": {"questions": [{"question": "Pick one", "options": ["A", "B"]}]},
+                },
+            }
+        )
+        self.assertIn("sess-a", client.snapshot()["waitingSessionIds"])
+
+        # Subsequent user message clears waiting state
+        await client._handle_session_update(
+            {
+                "sessionId": "sess-a",
+                "update": {
+                    "sessionUpdate": "user_message_chunk",
+                    "content": {"type": "text", "text": "A"},
+                },
+            }
+        )
+        self.assertNotIn("sess-a", client.snapshot()["waitingSessionIds"])
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

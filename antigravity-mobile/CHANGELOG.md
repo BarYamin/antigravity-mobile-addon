@@ -2,6 +2,10 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.0.11
+- Tracked `ask_question` prompts in `waitingSessionIds` so conversations waiting for your answer display the amber pulsing **`● Needs input`** badge (and amber **☰** dot) until answered
+- Added tappable quick-reply option buttons in chat for unanswered `ask_question` prompts
+
 ## 1.0.10
 - Added **`● Needs approval`** (amber pulsing) badge in the conversation drawer and amber dot on the **☰** button whenever a background conversation is waiting on a permission prompt
 - Added **`● Ready`** (green) badge in the conversation drawer and green dot on the **☰** button when a background conversation finishes its reply while you are viewing another chat (auto-clears on open)

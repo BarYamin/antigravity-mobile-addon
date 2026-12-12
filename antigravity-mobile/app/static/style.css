@@ -1328,6 +1328,59 @@ body {
   color: var(--text-muted);
 }
 
+/* Interactive ask_question Quick-Reply Card */
+.ask-options-card {
+  border: 1px solid rgba(245, 158, 11, 0.4);
+  background: var(--surface);
+  border-radius: 14px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ask-question-block {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.ask-question-label {
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--warning);
+}
+
+.ask-options-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ask-option-btn {
+  width: 100%;
+  text-align: left;
+  min-height: 40px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ask-option-btn.recommended {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: var(--accent-soft);
+}
+
+.ask-option-btn:hover,
+.ask-option-btn:active {
+  border-color: var(--accent);
+}
+
 /* Permission Approval Card */
 .permissions-slot {
   display: flex;

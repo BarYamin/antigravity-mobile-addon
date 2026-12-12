@@ -537,6 +537,7 @@
       case "turn_end":
         state.isRunning = false;
         updateRunningUI();
+        renderTimeline();
         sendWS({ type: "list_sessions" });
         break;
       case "turn_error":
@@ -578,7 +579,8 @@
       case "local_command_result":
         renderLocalCommandResult(msg);
         break;
-      case "running_sessions":
+      case "running_sessions": {
+        const prevWaitingActive = state.waitingSessionIds.includes(state.sessionId);
         state.runningSessionIds = Array.isArray(msg.runningSessionIds) ? msg.runningSessionIds : [];
         if (Array.isArray(msg.waitingSessionIds)) {
           state.waitingSessionIds = msg.waitingSessionIds;
@@ -588,7 +590,11 @@
         }
         updateBackgroundRunningBadge();
         renderSessions();
+        if (prevWaitingActive !== state.waitingSessionIds.includes(state.sessionId)) {
+          renderTimeline();
+        }
         break;
+      }
     }
   }
 
@@ -787,7 +793,7 @@
     els.btnOpenDrawer.classList.toggle("has-bg-running", bgWaiting === 0 && bgRunning > 0);
     els.btnOpenDrawer.classList.toggle("has-bg-ready", bgWaiting === 0 && bgRunning === 0 && bgUnread > 0);
     if (bgWaiting > 0) {
-      els.btnOpenDrawer.title = `${bgWaiting} conversation(s) waiting for approval`;
+      els.btnOpenDrawer.title = `${bgWaiting} conversation(s) waiting for input`;
     } else if (bgRunning > 0) {
       els.btnOpenDrawer.title = `${bgRunning} conversation(s) working in background`;
     } else if (bgUnread > 0) {
@@ -843,7 +849,7 @@
         pill.className = "session-status-pill waiting";
         const dot = document.createElement("span");
         dot.className = "session-status-dot waiting";
-        pill.append(dot, document.createTextNode("Needs approval"));
+        pill.append(dot, document.createTextNode("Needs input"));
         meta.appendChild(pill);
       } else if (isRunningBg) {
         const pill = document.createElement("span");
@@ -1062,8 +1068,82 @@
       }
     }
 
+    const activeAsk = findActiveAskQuestion();
+    if (activeAsk) {
+      frag.appendChild(renderAskQuestionCard(activeAsk));
+    }
+
     els.timeline.innerHTML = "";
     els.timeline.appendChild(frag);
+  }
+
+  function findActiveAskQuestion() {
+    if (state.isRunning || !state.sessionId || !state.waitingSessionIds.includes(state.sessionId)) {
+      return null;
+    }
+    for (let i = state.timeline.length - 1; i >= 0; i--) {
+      const it = state.timeline[i];
+      if (it.type === "user") break;
+      if (
+        it.type === "tool_call" &&
+        String(it.name || "").toLowerCase().includes("ask_question") &&
+        it.args &&
+        Array.isArray(it.args.questions) &&
+        it.args.questions.length
+      ) {
+        return it.args.questions;
+      }
+    }
+    return null;
+  }
+
+  function renderAskQuestionCard(questions) {
+    const card = document.createElement("div");
+    card.className = "ask-options-card";
+    const singleQuestion = questions.length === 1;
+
+    questions.forEach((q, qIdx) => {
+      const opts = Array.isArray(q.options) ? q.options : [];
+      if (!opts.length) return;
+      const isMulti = Boolean(q.is_multi_select);
+
+      const block = document.createElement("div");
+      block.className = "ask-question-block";
+
+      const hdr = document.createElement("div");
+      hdr.className = "ask-question-label";
+      hdr.textContent = singleQuestion
+        ? "Choose an option:"
+        : `Q${qIdx + 1}: ${q.question || "Choose an option"}`;
+      block.appendChild(hdr);
+
+      const btnWrap = document.createElement("div");
+      btnWrap.className = "ask-options-list";
+      opts.forEach((optText) => {
+        const label = String(optText || "");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className =
+          "ask-option-btn" + (label.toLowerCase().startsWith("(recommended)") ? " recommended" : "");
+        btn.textContent = label;
+        btn.addEventListener("click", () => {
+          if (singleQuestion && !isMulti) {
+            els.promptInput.value = label;
+            submitPrompt();
+          } else {
+            const cur = els.promptInput.value.trim();
+            els.promptInput.value = cur ? `${cur}\n${label}` : label;
+            els.promptInput.focus();
+            autoResizeInput();
+            updateSendEnabled();
+          }
+        });
+        btnWrap.appendChild(btn);
+      });
+      block.appendChild(btnWrap);
+      card.appendChild(block);
+    });
+    return card;
   }
 
   function renderToolGroup(items, baseIdx, openKeys) {
