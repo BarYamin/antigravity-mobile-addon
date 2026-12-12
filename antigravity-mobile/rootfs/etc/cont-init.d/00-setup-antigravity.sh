@@ -27,6 +27,26 @@ if [ ! -L /root/.local/bin ]; then
     ln -s /data/.local/bin /root/.local/bin
 fi
 
+# Disable nested `sbox` terminal sandbox inside the HA Docker container
+# (HA OS AppArmor/seccomp blocks nested user namespaces and causes socket resets)
+python3 - <<'PY' || true
+import json
+from pathlib import Path
+
+cfg_path = Path("/data/.gemini/antigravity-cli/settings.json")
+data = {}
+if cfg_path.exists():
+    try:
+        loaded = json.loads(cfg_path.read_text(encoding="utf-8"))
+        if isinstance(loaded, dict):
+            data = loaded
+    except Exception:
+        data = {}
+if data.get("enableTerminalSandbox") is not False:
+    data["enableTerminalSandbox"] = False
+    cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+PY
+
 # 2. Install or update Antigravity CLI (`agy`) safely
 install_agy_safely() {
     local installer

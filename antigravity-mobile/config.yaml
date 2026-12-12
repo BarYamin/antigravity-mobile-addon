@@ -1,5 +1,5 @@
 name: Antigravity Mobile
-version: "1.0.2"
+version: "1.0.3"
 slug: antigravity_mobile
 description: "Mobile-first native chat Web UI for Google Antigravity in Home Assistant Ingress, powered by ACP with an optional Terminal tab fallback."
 arch:
@@ -32,7 +32,7 @@ options:
 schema:
   agy_auto_update: bool
   working_directory: str
-  execution_mode: "list(default|accept-edits|auto|plan)"
+  execution_mode: "list(default|accept-edits|auto|turbo|plan)"
   enable_safety_hooks: bool
   auto_backup_before_edit: bool
   enable_terminal_tab: bool

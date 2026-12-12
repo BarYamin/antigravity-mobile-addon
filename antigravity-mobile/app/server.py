@@ -115,7 +115,10 @@ def create_app(
 
         async def send_json(payload: dict[str, Any]) -> None:
             if not ws.closed:
-                await ws.send_json(payload)
+                try:
+                    await ws.send_json(payload)
+                except (ConnectionResetError, ConnectionError, RuntimeError):
+                    pass
 
         unsubscribe = client.subscribe(send_json)
 
@@ -312,6 +315,10 @@ async def _dispatch_ws_command(
                 return
             sessions = await client.delete_session(sid)
             await send_json({"type": "session_deleted", "sessionId": sid, "sessions": sessions})
+        elif cmd == "load_older_history":
+            before_offset = int(data.get("beforeOffset") or 0)
+            page = client.get_older_history(before_offset)
+            await send_json({"type": "older_history", **page})
         elif cmd == "prompt":
             await client.send_prompt(
                 text=str(data.get("text") or ""),

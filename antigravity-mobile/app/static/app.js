@@ -83,6 +83,9 @@
     availableCommands: [],
     usage: {},
     timeline: [],
+    timelineOffset: 0,
+    timelineTotal: 0,
+    loadingOlderHistory: false,
     pendingPermissions: [],
     sessions: [],
     confirmDeleteSessionId: null,
@@ -535,8 +538,31 @@
           clearDeleteConfirm();
           renderSessions();
         }
+        if (state.loadingOlderHistory) {
+          state.loadingOlderHistory = false;
+          renderTimeline();
+        }
         showToast(msg.error || "Error");
         break;
+      case "older_history": {
+        const items = Array.isArray(msg.items) ? msg.items : [];
+        const prevHeight = els.messagesScroll.scrollHeight;
+        const prevTop = els.messagesScroll.scrollTop;
+        state.loadingOlderHistory = false;
+        state.timelineOffset = Number(msg.timelineOffset || 0);
+        if (msg.timelineTotal !== undefined) {
+          state.timelineTotal = Number(msg.timelineTotal || 0);
+        }
+        if (items.length) {
+          state.timeline = items.concat(state.timeline);
+        }
+        renderTimeline();
+        requestAnimationFrame(() => {
+          const addedHeight = els.messagesScroll.scrollHeight - prevHeight;
+          els.messagesScroll.scrollTop = prevTop + Math.max(0, addedHeight);
+        });
+        break;
+      }
     }
   }
 
@@ -554,6 +580,9 @@
     state.availableCommands = s.availableCommands || [];
     state.usage = s.usage || {};
     state.timeline = Array.isArray(s.timeline) ? s.timeline : [];
+    state.timelineOffset = Number(s.timelineOffset || 0);
+    state.timelineTotal = Number(s.timelineTotal || state.timeline.length);
+    state.loadingOlderHistory = false;
     state.pendingPermissions = Array.isArray(s.pendingPermissions) ? s.pendingPermissions : [];
 
     els.chatTitle.textContent = state.title;
@@ -853,7 +882,41 @@
     });
 
     const frag = document.createDocumentFragment();
-    state.timeline.forEach((item, idx) => {
+    if (state.timelineOffset > 0) {
+      const wrap = document.createElement("div");
+      wrap.className = "older-history-bar";
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "older-history-btn";
+      btn.disabled = state.loadingOlderHistory;
+      btn.textContent = state.loadingOlderHistory
+        ? "Loading earlier messages…"
+        : `Load earlier messages (${state.timelineOffset} more)`;
+      btn.addEventListener("click", () => {
+        if (state.loadingOlderHistory || state.timelineOffset <= 0) return;
+        state.loadingOlderHistory = true;
+        renderTimeline();
+        sendWS({ type: "load_older_history", beforeOffset: state.timelineOffset });
+      });
+      wrap.appendChild(btn);
+      frag.appendChild(wrap);
+    }
+    for (let idx = 0; idx < state.timeline.length; idx++) {
+      const item = state.timeline[idx];
+      if (item.type === "tool_call") {
+        const group = [item];
+        while (idx + 1 < state.timeline.length && state.timeline[idx + 1].type === "tool_call") {
+          idx += 1;
+          group.push(state.timeline[idx]);
+        }
+        if (group.length === 1) {
+          frag.appendChild(renderToolCard(group[0], openKeys));
+        } else {
+          frag.appendChild(renderToolGroup(group, openKeys));
+        }
+        continue;
+      }
+
       if (item.type === "user") {
         const div = document.createElement("div");
         div.className = "msg-user";
@@ -891,15 +954,66 @@
         div.innerHTML = renderMarkdown(item.text || "");
         wireCopyButtons(div);
         frag.appendChild(div);
-      } else if (item.type === "tool_call") {
-        frag.appendChild(renderToolCard(item, openKeys));
       } else if (item.type === "plan") {
         frag.appendChild(renderPlanCard(item));
       }
-    });
+    }
 
     els.timeline.innerHTML = "";
     els.timeline.appendChild(frag);
+  }
+
+  function renderToolGroup(items, openKeys) {
+    const first = items[0];
+    const key = "tool-group-" + (first.toolCallId || first.title || items.length);
+    const details = document.createElement("details");
+    details.className = "tool-group";
+    details.setAttribute("data-key", key);
+    if (openKeys.has(key)) details.open = true;
+
+    const hasFailed = items.some((tc) => tc.status === "failed");
+    const activeItem = [...items].reverse().find(
+      (tc) => tc.status === "in_progress" || tc.status === "pending"
+    );
+    const completedCount = items.filter((tc) => tc.status === "completed").length;
+    const aggStatus = activeItem ? "in_progress" : hasFailed ? "failed" : "completed";
+
+    const sum = document.createElement("summary");
+    const dot = document.createElement("span");
+    dot.className = "tool-status-dot " + aggStatus;
+
+    const title = document.createElement("span");
+    title.className = "tool-title";
+    if (activeItem) {
+      title.textContent = summarizeToolTitle(activeItem);
+    } else {
+      const names = [];
+      items.forEach((tc) => {
+        const label = tc.name || tc.kind || "tool";
+        if (!names.includes(label)) names.push(label);
+      });
+      const preview = names.slice(0, 3).join(", ") + (names.length > 3 ? "…" : "");
+      title.textContent = preview ? `${items.length} operations · ${preview}` : `${items.length} operations`;
+    }
+
+    const badge = document.createElement("span");
+    badge.className = "tool-badge";
+    badge.textContent = activeItem ? `${completedCount}/${items.length} ops` : `${items.length} ops`;
+
+    const chev = document.createElement("span");
+    chev.className = "tool-group-chevron";
+    chev.textContent = "▸";
+
+    sum.append(dot, title, badge, chev);
+    details.appendChild(sum);
+
+    const list = document.createElement("div");
+    list.className = "tool-group-list";
+    items.forEach((tc) => {
+      list.appendChild(renderToolCard(tc, openKeys));
+    });
+    details.appendChild(list);
+    return details;
   }
 
   function renderToolCard(tc, openKeys) {
@@ -1179,6 +1293,12 @@
         continue;
       }
 
+      if (/^\s*([-*_])\1{2,}\s*$/.test(line)) {
+        closeLists();
+        out.push("<hr>");
+        continue;
+      }
+
       const bqMatch = line.match(/^>\s?(.*)$/);
       if (bqMatch) {
         closeLists();
@@ -1209,11 +1329,36 @@
 
   function renderInline(raw) {
     let s = escapeHtml(raw);
-    s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
+
+    // Protect inline code spans first so link/emphasis regexes never touch them
+    const inlineCodes = [];
+    s = s.replace(/`([^`]+)`/g, (_, code) => {
+      const idx = inlineCodes.length;
+      inlineCodes.push(`<code>${code}</code>`);
+      return `\u0000IC_${idx}\u0000`;
+    });
+
+    // Render Markdown links (both http(s):// and file://) into placeholders
+    const links = [];
+    s = s.replace(/\[([^\]]+)\]\(((?:https?:\/\/|file:\/\/)[^\s)]+)\)/g, (_, label, url) => {
+      const idx = links.length;
+      if (url.startsWith("file://")) {
+        const cleanPath = url.replace(/^file:\/\//, "");
+        links.push(
+          `<button type="button" class="md-file-link" data-file-path="${cleanPath}" title="${cleanPath}">${label}</button>`
+        );
+      } else {
+        links.push(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+      }
+      return `\u0000LK_${idx}\u0000`;
+    });
+
     s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
     s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
     s = s.replace(/~~([^~]+)~~/g, "<del>$1</del>");
-    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+
+    s = s.replace(/\u0000LK_(\d+)\u0000/g, (_, i) => links[Number(i)] || "");
+    s = s.replace(/\u0000IC_(\d+)\u0000/g, (_, i) => inlineCodes[Number(i)] || "");
     return s;
   }
 
@@ -1228,6 +1373,18 @@
           setTimeout(() => (btn.textContent = "Copy"), 1500);
         } catch {
           showToast("Copy unavailable");
+        }
+      });
+    });
+
+    root.querySelectorAll(".md-file-link").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const filePath = btn.getAttribute("data-file-path") || btn.textContent || "";
+        try {
+          await navigator.clipboard.writeText(filePath);
+          showToast("Copied " + filePath);
+        } catch {
+          showToast(filePath);
         }
       });
     });

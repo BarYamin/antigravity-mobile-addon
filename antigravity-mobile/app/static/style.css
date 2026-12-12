@@ -692,6 +692,34 @@ body {
   gap: 12px;
 }
 
+.older-history-bar {
+  display: flex;
+  justify-content: center;
+  padding: 2px 0 4px;
+}
+
+.older-history-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 14px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.older-history-btn:hover,
+.older-history-btn:active {
+  color: var(--text);
+  border-color: var(--accent);
+}
+
+.older-history-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 /* User Message Bubble */
 .msg-user {
   align-self: flex-end;
@@ -776,6 +804,42 @@ body {
 .msg-assistant a {
   color: var(--accent);
   text-decoration: underline;
+}
+
+.msg-assistant hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 12px 0;
+}
+
+.md-file-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.88em;
+  font-weight: inherit;
+  color: var(--accent);
+  background: var(--accent-soft);
+  border: 1px solid rgba(56, 189, 248, 0.25);
+  border-radius: 6px;
+  padding: 1px 6px;
+  margin: 0 1px;
+  cursor: pointer;
+  vertical-align: baseline;
+  line-height: 1.35;
+  text-decoration: none;
+}
+
+.md-file-link::before {
+  content: "📄";
+  font-size: 0.85em;
+}
+
+.md-file-link:hover,
+.md-file-link:active {
+  background: rgba(56, 189, 248, 0.24);
+  border-color: var(--accent);
 }
 
 .msg-assistant code {
@@ -888,15 +952,17 @@ body {
   overflow-y: auto;
 }
 
-/* Compact Tool Call Card */
-.tool-card {
+/* Compact Tool Call Card & Grouped Operations Box */
+.tool-card,
+.tool-group {
   border: 1px solid var(--border);
   background: var(--surface);
   border-radius: 12px;
   overflow: hidden;
 }
 
-.tool-card summary {
+.tool-card summary,
+.tool-group > summary {
   list-style: none;
   cursor: pointer;
   padding: 10px 12px;
@@ -907,8 +973,41 @@ body {
   user-select: none;
 }
 
-.tool-card summary::-webkit-details-marker {
+.tool-card summary::-webkit-details-marker,
+.tool-group > summary::-webkit-details-marker {
   display: none;
+}
+
+.tool-group-chevron {
+  color: var(--text-muted);
+  font-size: 12px;
+  transition: transform 0.15s ease;
+  flex-shrink: 0;
+}
+
+.tool-group[open] > summary .tool-group-chevron {
+  transform: rotate(90deg);
+}
+
+.tool-group-list {
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+}
+
+.tool-group-list .tool-card {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+
+.tool-group-list .tool-card + .tool-card {
+  border-top: 1px solid var(--border);
+}
+
+.tool-group-list .tool-card summary {
+  padding: 8px 12px 8px 18px;
+  font-size: 12.5px;
 }
 
 .tool-status-dot {

@@ -19,6 +19,47 @@ EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,127}$")
 
+# Bounds to prevent oversized WebSocket frames (HA Ingress ~4 MiB proxy limit)
+# and mobile WebView freezes when resuming large CLI conversations.
+MAX_FIELD_CHARS = 8_000
+MAX_TEXT_ITEM_CHARS = 64_000
+MAX_TIMELINE_ITEMS = 600
+INITIAL_SYNC_MAX_ITEMS = 80
+INITIAL_SYNC_MAX_BYTES = 900_000
+HISTORY_PAGE_MAX_ITEMS = 60
+HISTORY_PAGE_MAX_BYTES = 500_000
+
+
+def _truncate_str(text: str, limit: int = MAX_FIELD_CHARS) -> str:
+    if len(text) <= limit:
+        return text
+    omitted = len(text) - limit
+    return f"{text[:limit]}\n… (truncated {omitted:,} chars)"
+
+
+def _compact_value(val: Any, limit: int = MAX_FIELD_CHARS, depth: int = 0) -> Any:
+    if val is None or isinstance(val, (bool, int, float)):
+        return val
+    if isinstance(val, str):
+        return _truncate_str(val, limit)
+    if depth >= 4:
+        return _truncate_str(str(val), limit)
+    if isinstance(val, list):
+        max_len = 50
+        items = [_compact_value(v, limit, depth + 1) for v in val[:max_len]]
+        if len(val) > max_len:
+            items.append(f"… ({len(val) - max_len} more items omitted)")
+        return items
+    if isinstance(val, dict):
+        out: dict[str, Any] = {}
+        for idx, (k, v) in enumerate(val.items()):
+            if idx >= 40:
+                out["_truncated"] = f"{len(val) - 40} more keys omitted"
+                break
+            out[str(k)] = _compact_value(v, limit, depth + 1)
+        return out
+    return _truncate_str(str(val), limit)
+
 
 @dataclass
 class PendingPermission:
@@ -50,9 +91,9 @@ class ACPClient:
         clean_command: list[str] | None = None,
     ) -> None:
         self.cwd = cwd
-        self.command = command or self._default_command()
-        self.env = env
         self.default_mode = default_mode
+        self.command = command or self._default_command(default_mode)
+        self.env = env
         self.clean_command = clean_command
 
         self._proc: asyncio.subprocess.Process | None = None
@@ -85,15 +126,20 @@ class ACPClient:
 
         # Current session timeline buffer for seamless mobile reconnects
         self.timeline: list[dict[str, Any]] = []
+        self._tool_call_index: dict[str, dict[str, Any]] = {}
         self._loading_session: bool = False
         self._prompt_task: asyncio.Task[None] | None = None
 
     @staticmethod
-    def _default_command() -> list[str]:
+    def _default_command(default_mode: str = "default") -> list[str]:
         raw = os.environ.get("AGY_ACP_CMD", "").strip()
         if raw:
-            return shlex.split(raw)
-        return ["agy", "acp"]
+            cmd = shlex.split(raw)
+        else:
+            cmd = ["agy", "acp"]
+        if default_mode == "turbo" and "--dangerously-skip-permissions" not in cmd:
+            cmd.append("--dangerously-skip-permissions")
+        return cmd
 
     def _default_clean_command(self) -> list[str]:
         if self.clean_command is not None:
@@ -198,6 +244,7 @@ class ACPClient:
         await self._cleanup_process()
         self.active_session_id = None
         self.timeline.clear()
+        self._tool_call_index.clear()
         self._pending_permissions.clear()
         self.is_running = False
         return await self.start()
@@ -491,53 +538,69 @@ class ACPClient:
                 await self._broadcast({"type": "plan_update", "entries": entries})
             return
 
+    def _trim_timeline(self) -> None:
+        if len(self.timeline) <= MAX_TIMELINE_ITEMS:
+            return
+        del self.timeline[:-MAX_TIMELINE_ITEMS]
+        self._tool_call_index = {
+            item["toolCallId"]: item
+            for item in self.timeline
+            if item.get("type") == "tool_call" and item.get("toolCallId")
+        }
+
     def _append_text_item(self, role: str, text: str) -> None:
         if self.timeline and self.timeline[-1].get("type") == role:
-            self.timeline[-1]["text"] += text
+            combined = self.timeline[-1]["text"] + text
+            if len(combined) > MAX_TEXT_ITEM_CHARS:
+                combined = _truncate_str(combined, MAX_TEXT_ITEM_CHARS)
+            self.timeline[-1]["text"] = combined
         else:
-            self.timeline.append({"type": role, "text": text})
+            self.timeline.append({"type": role, "text": _truncate_str(text, MAX_TEXT_ITEM_CHARS)})
+            self._trim_timeline()
 
     def _upsert_plan(self, entries: list[dict[str, Any]]) -> None:
+        compacted = _compact_value(entries, limit=2_000)
         for item in reversed(self.timeline):
             if item.get("type") == "plan":
-                item["entries"] = entries
+                item["entries"] = compacted
                 return
-        self.timeline.append({"type": "plan", "entries": entries})
+        self.timeline.append({"type": "plan", "entries": compacted})
+        self._trim_timeline()
 
     def _upsert_tool_call(self, update: dict[str, Any]) -> dict[str, Any]:
         tc_id = update.get("toolCallId") or str(uuid.uuid4())
-        existing: dict[str, Any] | None = None
-        for item in reversed(self.timeline):
-            if item.get("type") == "tool_call" and item.get("toolCallId") == tc_id:
-                existing = item
-                break
+        existing = self._tool_call_index.get(tc_id)
 
         if existing is None:
             existing = {
                 "type": "tool_call",
                 "toolCallId": tc_id,
                 "name": update.get("name") or "",
-                "title": update.get("title") or update.get("name") or "Tool call",
+                "title": _truncate_str(str(update.get("title") or update.get("name") or "Tool call"), 500),
                 "kind": update.get("kind") or "other",
                 "status": update.get("status") or "in_progress",
-                "args": update.get("args") or update.get("rawInput") or {},
-                "content": update.get("content") or [],
-                "locations": update.get("locations") or [],
-                "rawOutput": update.get("rawOutput"),
+                "args": _compact_value(update.get("args") or update.get("rawInput") or {}),
+                "content": _compact_value(update.get("content") or []),
+                "locations": _compact_value(update.get("locations") or [], limit=500),
+                "rawOutput": _compact_value(update.get("rawOutput")),
             }
             self.timeline.append(existing)
+            self._tool_call_index[tc_id] = existing
+            self._trim_timeline()
         else:
-            for field_name in ("name", "title", "kind", "status"):
+            for field_name in ("name", "kind", "status"):
                 if update.get(field_name):
                     existing[field_name] = update[field_name]
+            if update.get("title"):
+                existing["title"] = _truncate_str(str(update["title"]), 500)
             if update.get("args") or update.get("rawInput"):
-                existing["args"] = update.get("args") or update.get("rawInput")
+                existing["args"] = _compact_value(update.get("args") or update.get("rawInput"))
             if update.get("content"):
-                existing["content"] = update["content"]
+                existing["content"] = _compact_value(update["content"])
             if update.get("locations"):
-                existing["locations"] = update["locations"]
+                existing["locations"] = _compact_value(update["locations"], limit=500)
             if "rawOutput" in update and update["rawOutput"] is not None:
-                existing["rawOutput"] = update["rawOutput"]
+                existing["rawOutput"] = _compact_value(update["rawOutput"])
         return existing
 
     # ------------------------------------------------------------------
@@ -563,6 +626,7 @@ class ACPClient:
             await self.cancel_turn()
 
         self.timeline.clear()
+        self._tool_call_index.clear()
         self._pending_permissions.clear()
         self.usage = {}
         self.session_title = "New Chat"
@@ -611,6 +675,7 @@ class ACPClient:
                         logger.debug("session/close before delete ignored: %s", exc)
                 self.active_session_id = None
                 self.timeline.clear()
+                self._tool_call_index.clear()
                 self._pending_permissions.clear()
                 self.usage = {}
                 self.session_title = "New Chat"
@@ -676,6 +741,7 @@ class ACPClient:
                 await self.cancel_turn()
 
             self.timeline.clear()
+            self._tool_call_index.clear()
             self._pending_permissions.clear()
             self.usage = {}
             self.active_session_id = session_id
@@ -685,7 +751,7 @@ class ACPClient:
                 res = await self._request(
                     "session/load",
                     {"sessionId": session_id, "cwd": self.cwd, "mcpServers": []},
-                    timeout=30.0,
+                    timeout=90.0,
                 )
                 self._apply_session_metadata(res, fallback_session_id=session_id)
             finally:
@@ -812,7 +878,47 @@ class ACPClient:
         except Exception:
             logger.exception("Failed sending session/cancel")
 
+    def _window_timeline(
+        self,
+        end_index: int | None = None,
+        max_items: int = INITIAL_SYNC_MAX_ITEMS,
+        max_bytes: int = INITIAL_SYNC_MAX_BYTES,
+    ) -> tuple[list[dict[str, Any]], int]:
+        total = len(self.timeline)
+        end = total if end_index is None else max(0, min(end_index, total))
+        if end == 0:
+            return [], 0
+
+        selected: list[dict[str, Any]] = []
+        used_bytes = 0
+        start = end
+
+        while start > 0 and len(selected) < max_items:
+            item = self.timeline[start - 1]
+            item_bytes = len(json.dumps(item, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
+            if selected and used_bytes + item_bytes > max_bytes:
+                break
+            selected.append(item)
+            used_bytes += item_bytes
+            start -= 1
+
+        selected.reverse()
+        return selected, start
+
+    def get_older_history(self, before_offset: int) -> dict[str, Any]:
+        items, new_offset = self._window_timeline(
+            end_index=before_offset,
+            max_items=HISTORY_PAGE_MAX_ITEMS,
+            max_bytes=HISTORY_PAGE_MAX_BYTES,
+        )
+        return {
+            "items": items,
+            "timelineOffset": new_offset,
+            "timelineTotal": len(self.timeline),
+        }
+
     def snapshot(self) -> dict[str, Any]:
+        window, offset = self._window_timeline()
         return {
             "connected": self.connected,
             "agentInfo": self.agent_info,
@@ -827,6 +933,8 @@ class ACPClient:
             "isRunning": self.is_running,
             "authRequired": self.auth_required,
             "lastError": self.last_error,
-            "timeline": self.timeline,
+            "timeline": window,
+            "timelineOffset": offset,
+            "timelineTotal": len(self.timeline),
             "pendingPermissions": [p.to_dict() for p in self._pending_permissions.values()],
         }

@@ -291,6 +291,74 @@ state_file.write_text(json.dumps(data), encoding="utf-8")
             finally:
                 await client.stop()
 
+    async def test_large_session_load_compaction_and_pagination(self) -> None:
+        fake_huge_server = r"""
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "protocolVersion": 1,
+                "agentInfo": {"name": "Fake Huge ACP", "version": "0.1.0"},
+                "agentCapabilities": {"loadSession": True},
+            },
+        })
+    elif method == "session/load":
+        sid = msg["params"]["sessionId"]
+        big_chunk = "X" * 100000  # 100 KB per tool output
+        for i in range(150):
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": f"Turn {i}"}}}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "tool_call", "toolCallId": f"tc-{i}", "name": "run_command", "status": "completed", "rawOutput": big_chunk}}})
+            send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"Reply {i}"}}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
+"""
+        client = ACPClient(
+            cwd="/tmp",
+            command=[sys.executable, "-u", "-c", fake_huge_server],
+        )
+        try:
+            await client.start()
+            snap = await client.load_session("huge-sess-1", title="Huge Migrated Chat")
+            encoded = json.dumps({"type": "state_sync", "state": snap}).encode("utf-8")
+            # Must stay safely below HA Ingress ~4 MiB WS frame limit
+            self.assertLess(len(encoded), 1_200_000)
+            self.assertGreater(snap["timelineOffset"], 0)
+            self.assertEqual(snap["timelineTotal"], 450)
+            self.assertEqual(snap["timeline"][-1]["text"], "Reply 149")
+
+            # Verify oversized tool outputs were compacted
+            tool_items = [it for it in snap["timeline"] if it["type"] == "tool_call"]
+            self.assertTrue(tool_items)
+            self.assertIn("truncated", tool_items[-1]["rawOutput"])
+            self.assertLess(len(tool_items[-1]["rawOutput"]), 9_000)
+
+            # Verify pagination walks cleanly all the way back to offset 0
+            offset = snap["timelineOffset"]
+            loaded = list(snap["timeline"])
+            while offset > 0:
+                page = client.get_older_history(offset)
+                self.assertTrue(page["items"])
+                self.assertLess(page["timelineOffset"], offset)
+                loaded = page["items"] + loaded
+                offset = page["timelineOffset"]
+            self.assertEqual(len(loaded), snap["timelineTotal"])
+            self.assertEqual(loaded[0]["text"], "Turn 0")
+        finally:
+            await client.stop()
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")
