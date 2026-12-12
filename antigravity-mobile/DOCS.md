@@ -70,6 +70,19 @@ All skills and workflows advertised by `agy acp` (such as `/compact`, `/plan`, `
 
 ---
 
+## Conversations & Background Tasks
+
+- **Switch chats without interrupting active runs**: Moving between conversations never cancels an in-progress turn. The drawer and top-left **☰** button display live status indicators:
+  - **`● Working`** (blue pulse) — agent is actively processing in the background.
+  - **`● Needs input`** (amber pulse) — agent is waiting on an approval prompt or an interactive `ask_question` choice (tap any option button right in chat to reply).
+  - **`● Ready`** (green) — a background turn finished while you were viewing another conversation.
+- **Pin, Rename & Delete**: Tap **`⋮`** on any conversation row to **Pin** (`📌`, sorted to the top), **Rename** inline, or **Delete** (2-tap confirmation). Pin and custom title metadata persist in `/data/session_meta.json`.
+- **Mid-turn follow-up queueing**: You can type and send follow-up prompts while the agent is still working. Queued messages appear in an **`⏳ Queued`** bar above the input box (with `×` to cancel) and dispatch automatically as soon as the current turn completes.
+- **Live background-activity pills**: When the agent schedules a timer (`⏱️` with live countdown), launches a subagent (`🤖`), or runs a background command (`⚙️`), live status pills appear directly above the typing indicator.
+- **Compact drawer layout**: **Session Controls** (showing a live mode & context summary) and **Tools & Settings** start collapsed to give conversations more vertical room, and expand automatically when tapping top-bar pills or running `/model` / `/mode`.
+
+---
+
 ## Permissions & Security Notes
 
 This app requests the following Home Assistant permissions so the AI agent can assist with your live smart home:
