@@ -79,6 +79,23 @@ class PendingPermission:
         }
 
 
+@dataclass
+class SessionState:
+    session_id: str
+    title: str = "New Chat"
+    timeline: list[dict[str, Any]] = field(default_factory=list)
+    tool_call_index: dict[str, dict[str, Any]] = field(default_factory=dict)
+    steps_tool_call_ids: set[str] = field(default_factory=set)
+    usage: dict[str, Any] = field(default_factory=dict)
+    modes: dict[str, Any] = field(default_factory=dict)
+    models: dict[str, Any] = field(default_factory=dict)
+    config_options: list[dict[str, Any]] = field(default_factory=list)
+    last_accessed: float = field(default_factory=time.time)
+
+
+MAX_CACHED_IDLE_SESSIONS = 5
+
+
 class ACPClient:
     """Manages a persistent `agy acp` subprocess and bridges ACP events."""
 
@@ -123,12 +140,21 @@ class ACPClient:
         self.auth_required: bool = False
         self.last_error: str | None = None
 
-        # Current session timeline buffer for seamless mobile reconnects
-        self.timeline: list[dict[str, Any]] = []
-        self._tool_call_index: dict[str, dict[str, Any]] = {}
-        self._steps_tool_call_ids: set[str] = set()
-        self._loading_session: bool = False
+        # Per-session live state cache so background sessions keep updating without
+        # triggering `session/load` (which causes `agy acp` to ForceStopCascadeTree).
+        self._default_state = SessionState(session_id="")
+        self._session_states: dict[str, SessionState] = {}
+        self._loading_session_id: str | None = None
         self._running_tasks: dict[str, asyncio.Task[None]] = {}
+
+    def _active_state(self) -> SessionState:
+        if self.active_session_id and self.active_session_id in self._session_states:
+            return self._session_states[self.active_session_id]
+        return self._default_state
+
+    @property
+    def timeline(self) -> list[dict[str, Any]]:
+        return self._active_state().timeline
 
     @property
     def is_running(self) -> bool:
@@ -137,6 +163,18 @@ class ACPClient:
     @property
     def has_any_running(self) -> bool:
         return bool(self._running_tasks)
+
+    def _prune_session_states(self) -> None:
+        idle = [
+            (st.last_accessed, sid)
+            for sid, st in self._session_states.items()
+            if sid != self.active_session_id and sid not in self._running_tasks
+        ]
+        if len(idle) <= MAX_CACHED_IDLE_SESSIONS:
+            return
+        idle.sort()
+        for _, old_sid in idle[: len(idle) - MAX_CACHED_IDLE_SESSIONS]:
+            self._session_states.pop(old_sid, None)
 
     @staticmethod
     def _default_command(default_mode: str = "default") -> list[str]:
@@ -313,18 +351,19 @@ class ACPClient:
     async def restart(self) -> dict[str, Any]:
         await self._cleanup_process()
         self.active_session_id = None
-        self.timeline.clear()
-        self._tool_call_index.clear()
-        self._steps_tool_call_ids.clear()
+        self._session_states.clear()
+        self._default_state = SessionState(session_id="")
         self._pending_permissions.clear()
         return await self.start()
 
     async def _cleanup_process(self) -> None:
         self.connected = False
+        self._loading_session_id = None
         for task in list(self._running_tasks.values()):
             if not task.done():
                 task.cancel()
         self._running_tasks.clear()
+        self._session_states.clear()
 
         for fut in self._pending_requests.values():
             if not fut.done():
@@ -525,9 +564,16 @@ class ACPClient:
         return True
 
     async def _handle_session_update(self, params: dict[str, Any]) -> None:
-        session_id = params.get("sessionId")
-        if self.active_session_id and session_id and session_id != self.active_session_id:
+        session_id = params.get("sessionId") or self.active_session_id
+        if session_id and session_id in self._session_states:
+            st = self._session_states[session_id]
+        elif not self.active_session_id or session_id == self.active_session_id:
+            st = self._active_state()
+        else:
             return
+
+        is_active = (not self.active_session_id) or (session_id == self.active_session_id)
+        should_broadcast = is_active and (self._loading_session_id != session_id)
 
         update = params.get("update") or {}
         kind = update.get("sessionUpdate")
@@ -535,45 +581,59 @@ class ACPClient:
         if kind == "current_mode_update":
             mode_id = update.get("currentModeId")
             if mode_id:
-                self.modes["currentModeId"] = mode_id
-            await self._broadcast({"type": "mode_update", "currentModeId": mode_id, "modes": self.modes})
+                st.modes["currentModeId"] = mode_id
+                if is_active:
+                    self.modes["currentModeId"] = mode_id
+            if is_active:
+                await self._broadcast({"type": "mode_update", "currentModeId": mode_id, "modes": self.modes})
             return
 
         if kind == "config_option_update":
             opts = update.get("configOptions")
             if isinstance(opts, list):
-                self.config_options = opts
-            await self._broadcast({"type": "config_update", "configOptions": self.config_options})
+                st.config_options = opts
+                if is_active:
+                    self.config_options = opts
+            if is_active:
+                await self._broadcast({"type": "config_update", "configOptions": self.config_options})
             return
 
         if kind == "available_commands_update":
             cmds = update.get("availableCommands")
             if isinstance(cmds, list):
                 self.available_commands = cmds
-            await self._broadcast({"type": "commands_update", "commands": self.available_commands})
+            if is_active:
+                await self._broadcast({"type": "commands_update", "commands": self.available_commands})
             return
 
         if kind == "usage_update":
-            self.usage = {
+            usage_obj = {
                 "used": update.get("used", 0),
                 "size": update.get("size", 0),
             }
-            await self._broadcast({"type": "usage_update", "usage": self.usage})
+            st.usage = usage_obj
+            if is_active:
+                self.usage = usage_obj
+                await self._broadcast({"type": "usage_update", "usage": self.usage})
             return
 
         if kind == "session_info_update":
             if "title" in update and update["title"]:
-                self.session_title = update["title"]
-            await self._broadcast({"type": "session_info", "title": self.session_title, "sessionId": session_id})
+                st.title = update["title"]
+                if is_active:
+                    self.session_title = update["title"]
+            if is_active:
+                await self._broadcast({"type": "session_info", "title": self.session_title, "sessionId": session_id})
             return
 
-        # Timeline content events (stored in self.timeline for reconnect sync)
+        # Timeline content events (always accumulated into per-session state,
+        # only streamed live to WS clients when viewing that session)
         if kind == "user_message_chunk":
             content = update.get("content") or {}
             text = content.get("text", "") if content.get("type") == "text" else ""
             if text:
-                self._append_text_item("user", text)
-                if not self._loading_session:
+                self._append_text_item("user", text, state=st)
+                if should_broadcast:
                     await self._broadcast({"type": "user_chunk", "text": text})
             return
 
@@ -581,8 +641,8 @@ class ACPClient:
             content = update.get("content") or {}
             text = content.get("text", "") if content.get("type") == "text" else ""
             if text:
-                self._append_text_item("thought", text)
-                if not self._loading_session:
+                self._append_text_item("thought", text, state=st)
+                if should_broadcast:
                     await self._broadcast({"type": "thought_chunk", "text": text})
             return
 
@@ -590,52 +650,59 @@ class ACPClient:
             content = update.get("content") or {}
             text = content.get("text", "") if content.get("type") == "text" else ""
             if text:
-                self._append_text_item("assistant", text)
-                if not self._loading_session:
+                self._append_text_item("assistant", text, state=st)
+                if should_broadcast:
                     await self._broadcast({"type": "assistant_chunk", "text": text})
             return
 
         if kind in ("tool_call", "tool_call_update"):
-            is_steps, step_entries = self._extract_steps_update(update)
+            is_steps, step_entries = self._extract_steps_update(update, state=st)
             if is_steps:
                 if step_entries:
-                    compacted = self._upsert_plan(step_entries)
-                    if not self._loading_session:
+                    compacted = self._upsert_plan(step_entries, state=st)
+                    if should_broadcast:
                         await self._broadcast({"type": "plan_update", "entries": compacted})
                 return
-            item = self._upsert_tool_call(update)
-            if not self._loading_session:
+            item = self._upsert_tool_call(update, state=st)
+            if should_broadcast:
                 await self._broadcast({"type": "tool_call", "toolCall": item})
             return
 
         if kind == "plan":
             entries = update.get("entries") or []
-            compacted = self._upsert_plan(entries)
-            if not self._loading_session:
+            compacted = self._upsert_plan(entries, state=st)
+            if should_broadcast:
                 await self._broadcast({"type": "plan_update", "entries": compacted})
             return
 
-    def _trim_timeline(self) -> None:
-        if len(self.timeline) <= MAX_TIMELINE_ITEMS:
+    def _trim_timeline(self, state: SessionState | None = None) -> None:
+        st = state or self._active_state()
+        if len(st.timeline) <= MAX_TIMELINE_ITEMS:
             return
-        del self.timeline[:-MAX_TIMELINE_ITEMS]
-        self._tool_call_index = {
+        del st.timeline[:-MAX_TIMELINE_ITEMS]
+        st.tool_call_index = {
             item["toolCallId"]: item
-            for item in self.timeline
+            for item in st.timeline
             if item.get("type") == "tool_call" and item.get("toolCallId")
         }
 
-    def _append_text_item(self, role: str, text: str) -> None:
-        if self.timeline and self.timeline[-1].get("type") == role:
-            combined = self.timeline[-1]["text"] + text
+    def _append_text_item(self, role: str, text: str, state: SessionState | None = None) -> None:
+        st = state or self._active_state()
+        if st.timeline and st.timeline[-1].get("type") == role:
+            combined = st.timeline[-1]["text"] + text
             if len(combined) > MAX_TEXT_ITEM_CHARS:
                 combined = _truncate_str(combined, MAX_TEXT_ITEM_CHARS)
-            self.timeline[-1]["text"] = combined
+            st.timeline[-1]["text"] = combined
         else:
-            self.timeline.append({"type": role, "text": _truncate_str(text, MAX_TEXT_ITEM_CHARS)})
-            self._trim_timeline()
+            st.timeline.append({"type": role, "text": _truncate_str(text, MAX_TEXT_ITEM_CHARS)})
+            self._trim_timeline(st)
 
-    def _extract_steps_update(self, update: dict[str, Any]) -> tuple[bool, list[dict[str, Any]] | None]:
+    def _extract_steps_update(
+        self,
+        update: dict[str, Any],
+        state: SessionState | None = None,
+    ) -> tuple[bool, list[dict[str, Any]] | None]:
+        st = state or self._active_state()
         tc_id = str(update.get("toolCallId") or "")
         name = str(update.get("name") or "").lower()
         title = str(update.get("title") or "").lower()
@@ -659,7 +726,7 @@ class ACPClient:
             and all(isinstance(s, dict) and "title" in s for s in steps_list)
         )
         is_steps = (
-            (tc_id and tc_id in self._steps_tool_call_ids)
+            (tc_id and tc_id in st.steps_tool_call_ids)
             or "update_steps" in name
             or "update_steps" in title
             or has_valid_steps
@@ -668,7 +735,7 @@ class ACPClient:
             return False, None
 
         if tc_id:
-            self._steps_tool_call_ids.add(tc_id)
+            st.steps_tool_call_ids.add(tc_id)
 
         if not has_valid_steps:
             return True, None
@@ -692,21 +759,31 @@ class ACPClient:
             )
         return True, entries
 
-    def _upsert_plan(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _upsert_plan(
+        self,
+        entries: list[dict[str, Any]],
+        state: SessionState | None = None,
+    ) -> list[dict[str, Any]]:
+        st = state or self._active_state()
         compacted = _compact_value(entries, limit=2_000)
-        for item in reversed(self.timeline):
+        for item in reversed(st.timeline):
             if item.get("type") == "user":
                 break
             if item.get("type") == "plan":
                 item["entries"] = compacted
                 return compacted
-        self.timeline.append({"type": "plan", "entries": compacted})
-        self._trim_timeline()
+        st.timeline.append({"type": "plan", "entries": compacted})
+        self._trim_timeline(st)
         return compacted
 
-    def _upsert_tool_call(self, update: dict[str, Any]) -> dict[str, Any]:
+    def _upsert_tool_call(
+        self,
+        update: dict[str, Any],
+        state: SessionState | None = None,
+    ) -> dict[str, Any]:
+        st = state or self._active_state()
         tc_id = update.get("toolCallId") or str(uuid.uuid4())
-        existing = self._tool_call_index.get(tc_id)
+        existing = st.tool_call_index.get(tc_id)
 
         if existing is None:
             existing = {
@@ -721,9 +798,9 @@ class ACPClient:
                 "locations": _compact_value(update.get("locations") or [], limit=500),
                 "rawOutput": _compact_value(update.get("rawOutput")),
             }
-            self.timeline.append(existing)
-            self._tool_call_index[tc_id] = existing
-            self._trim_timeline()
+            st.timeline.append(existing)
+            st.tool_call_index[tc_id] = existing
+            self._trim_timeline(st)
         else:
             for field_name in ("name", "kind", "status"):
                 if update.get(field_name):
@@ -761,18 +838,20 @@ class ACPClient:
         await self.ensure_connected()
 
         # Keep any in-flight turns on previous sessions running in the background
-        self.timeline.clear()
-        self._tool_call_index.clear()
-        self._steps_tool_call_ids.clear()
-        self.usage = {}
-        self.session_title = "New Chat"
-
         res = await self._request(
             "session/new",
             {"cwd": self.cwd, "mcpServers": []},
             timeout=30.0,
         )
-        self._apply_session_metadata(res)
+        new_sid = res.get("sessionId")
+        if new_sid:
+            st = SessionState(session_id=new_sid, title="New Chat")
+            self._session_states[new_sid] = st
+            self.active_session_id = new_sid
+        self.usage = {}
+        self.session_title = "New Chat"
+        self._apply_session_metadata(res, fallback_session_id=new_sid)
+        self._prune_session_states()
 
         desired_mode = mode_id or self.default_mode
         if desired_mode and desired_mode != self.modes.get("currentModeId"):
@@ -811,11 +890,9 @@ class ACPClient:
                     except Exception as exc:
                         logger.debug("session/close before delete ignored: %s", exc)
 
+            self._session_states.pop(sid, None)
             if deleting_active:
                 self.active_session_id = None
-                self.timeline.clear()
-                self._tool_call_index.clear()
-                self._steps_tool_call_ids.clear()
                 self.usage = {}
                 self.session_title = "New Chat"
 
@@ -853,17 +930,21 @@ class ACPClient:
                 prev_title = self.session_title
                 await self.restart()
                 if prev_active and prev_active != sid:
+                    st = SessionState(session_id=prev_active, title=prev_title or "Conversation")
+                    self._session_states[prev_active] = st
+                    self.active_session_id = prev_active
                     try:
-                        self._loading_session = True
+                        self._loading_session_id = prev_active
                         res = await self._request(
                             "session/load",
                             {"sessionId": prev_active, "cwd": self.cwd, "mcpServers": []},
                             timeout=30.0,
                         )
                         self.session_title = prev_title
+                        st.title = prev_title
                         self._apply_session_metadata(res, fallback_session_id=prev_active)
                     finally:
-                        self._loading_session = False
+                        self._loading_session_id = None
                     await self._broadcast({"type": "state_sync", "state": self.snapshot()})
                 sessions = await self.list_sessions()
 
@@ -877,14 +958,34 @@ class ACPClient:
         async with self._session_lock:
             await self.ensure_connected()
 
-            # Do NOT cancel in-flight work on the previous session; let it finish in background
-            self.timeline.clear()
-            self._tool_call_index.clear()
-            self._steps_tool_call_ids.clear()
-            self.usage = {}
+            # If this session is already warm in memory (especially if currently running!),
+            # switch straight to its live state WITHOUT calling `session/load` on ACP,
+            # because `agy acp`'s `session/load` triggers ForceStopCascadeTree on active runs.
+            existing = self._session_states.get(session_id)
+            if existing is not None:
+                existing.last_accessed = time.time()
+                if title and existing.title in ("", "New Chat", "Conversation"):
+                    existing.title = title
+                self.active_session_id = session_id
+                self.session_title = existing.title or title or "Conversation"
+                self.usage = existing.usage
+                if existing.modes:
+                    self.modes = existing.modes
+                if existing.models:
+                    self.models = existing.models
+                if existing.config_options:
+                    self.config_options = existing.config_options
+                self._prune_session_states()
+                snap = self.snapshot()
+                await self._broadcast({"type": "state_sync", "state": snap})
+                return snap
+
+            st = SessionState(session_id=session_id, title=title or "Conversation")
+            self._session_states[session_id] = st
             self.active_session_id = session_id
-            self.session_title = title or "Conversation"
-            self._loading_session = True
+            self.session_title = st.title
+            self.usage = {}
+            self._loading_session_id = session_id
             try:
                 res = await self._request(
                     "session/load",
@@ -892,9 +993,13 @@ class ACPClient:
                     timeout=90.0,
                 )
                 self._apply_session_metadata(res, fallback_session_id=session_id)
+            except Exception:
+                self._session_states.pop(session_id, None)
+                raise
             finally:
-                self._loading_session = False
+                self._loading_session_id = None
 
+            self._prune_session_states()
             snap = self.snapshot()
             await self._broadcast({"type": "state_sync", "state": snap})
             return snap
@@ -904,13 +1009,21 @@ class ACPClient:
         res: dict[str, Any],
         fallback_session_id: str | None = None,
     ) -> None:
-        self.active_session_id = res.get("sessionId") or fallback_session_id
+        sid = res.get("sessionId") or fallback_session_id
+        self.active_session_id = sid
+        st = self._session_states.get(sid) if sid else None
         if "modes" in res and isinstance(res["modes"], dict):
             self.modes = res["modes"]
+            if st is not None:
+                st.modes = res["modes"]
         if "models" in res and isinstance(res["models"], dict):
             self.models = res["models"]
+            if st is not None:
+                st.models = res["models"]
         if "configOptions" in res and isinstance(res["configOptions"], list):
             self.config_options = res["configOptions"]
+            if st is not None:
+                st.config_options = res["configOptions"]
 
     async def set_mode(self, mode_id: str) -> dict[str, Any]:
         await self.ensure_connected()
@@ -964,6 +1077,8 @@ class ACPClient:
 
         sid = self.active_session_id
         assert sid is not None
+        st = self._session_states.setdefault(sid, SessionState(session_id=sid, title=self.session_title or "New Chat"))
+        st.last_accessed = time.time()
 
         # Record user turn immediately in timeline and notify clients
         user_item: dict[str, Any] = {"type": "user", "text": text}
@@ -972,7 +1087,8 @@ class ACPClient:
                 {"mimeType": img.get("mimeType", "image/jpeg"), "name": img.get("name", "image")}
                 for img in images
             ]
-        self.timeline.append(user_item)
+        st.timeline.append(user_item)
+        self._trim_timeline(st)
 
         async def _run_turn() -> None:
             try:

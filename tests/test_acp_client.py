@@ -476,6 +476,7 @@ import json, sys, threading, time
 
 lock = threading.Lock()
 cancelled = []
+loaded_ids = []
 
 def send(obj):
     with lock:
@@ -483,8 +484,10 @@ def send(obj):
         sys.stdout.flush()
 
 def run_slow_prompt(mid, sid):
-    time.sleep(0.35)
-    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Background done"}}}})
+    time.sleep(0.15)
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Part 1..."}}}})
+    time.sleep(0.25)
+    send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": " Background done"}}}})
     send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
 
 for raw in sys.stdin:
@@ -500,6 +503,7 @@ for raw in sys.stdin:
         send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-a"}})
     elif method == "session/load":
         sid = msg["params"]["sessionId"]
+        loaded_ids.append(sid)
         send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid}})
     elif method == "session/prompt":
         sid = msg["params"]["sessionId"]
@@ -507,7 +511,7 @@ for raw in sys.stdin:
     elif method == "session/cancel":
         cancelled.append(msg["params"]["sessionId"])
     elif method == "session/list":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"sessions": [{"sessionId": "sess-a", "title": "A"}, {"sessionId": "sess-b", "title": "B"}], "cancelled": cancelled}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessions": [{"sessionId": "sess-a", "title": "A"}, {"sessionId": "sess-b", "title": "B"}], "cancelled": cancelled, "loaded": loaded_ids}})
 """
         client = ACPClient(cwd="/tmp", command=[sys.executable, "-u", "-c", fake_concurrent_server])
         try:
@@ -525,15 +529,27 @@ for raw in sys.stdin:
             self.assertFalse(snap_b["isRunning"])
             self.assertIn("sess-a", snap_b["runningSessionIds"])
 
+            # Let Part 1 stream into sess-a while we are viewing sess-b
+            await asyncio.sleep(0.22)
+            self.assertEqual(client.timeline, [])  # did not bleed into sess-b
+
+            # Switch BACK to sess-a while it is STILL running -> must NOT call session/load on ACP!
+            snap_a = await client.load_session("sess-a", title="A")
+            self.assertEqual(snap_a["sessionId"], "sess-a")
+            self.assertTrue(snap_a["isRunning"])
+            self.assertTrue(any("Part 1..." in str(it.get("text", "")) for it in snap_a["timeline"]))
+
             # Wait for sess-a's background task to finish cleanly
             task_a = client._running_tasks.get("sess-a")
             if task_a:
                 await asyncio.wait_for(task_a, timeout=3.0)
             self.assertNotIn("sess-a", client._running_tasks)
+            self.assertTrue(any("Background done" in str(it.get("text", "")) for it in client.timeline))
 
-            # Confirm session/cancel was NEVER sent to ACP
+            # Confirm session/cancel was NEVER sent and session/load was ONLY called once (for cold sess-b)
             res = await client._request("session/list", {"cwd": "/tmp"}, timeout=5.0)
             self.assertEqual(res.get("cancelled"), [])
+            self.assertEqual(res.get("loaded"), ["sess-b"])
         finally:
             await client.stop()
 

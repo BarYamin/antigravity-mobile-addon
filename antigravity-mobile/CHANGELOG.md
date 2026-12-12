@@ -2,6 +2,10 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.0.9
+- Added per-session live state caching in `ACPClient` so switching away from and **back to** a running conversation no longer calls `session/load` on ACP (preventing `agy acp`'s `ForceStopCascadeTree` cancellation) and preserves all background progress in real time
+- Added pulsing **`● Working`** badge on actively processing conversations in the drawer and a pulsing dot on the top-left **☰** button when another conversation is running in the background
+
 ## 1.0.8
 - Updated `icon.png` and `logo.png` to feature the Google Antigravity rainbow arch logo paired with a sleek mobile device
 - Fixed switching conversations (or starting a new chat) cancelling an actively running conversation — background sessions now keep running uninterrupted and display a pulsing indicator dot in the conversation drawer

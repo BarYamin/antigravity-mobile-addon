@@ -578,6 +578,7 @@
         break;
       case "running_sessions":
         state.runningSessionIds = Array.isArray(msg.runningSessionIds) ? msg.runningSessionIds : [];
+        updateBackgroundRunningBadge();
         renderSessions();
         break;
     }
@@ -611,6 +612,7 @@
     renderPermissions();
     renderSessions();
     updateRunningUI();
+    updateBackgroundRunningBadge();
 
     if (s.login && (s.login.active || s.login.status === "error")) {
       applyLoginState(s.login);
@@ -767,6 +769,13 @@
     return String(n);
   }
 
+  function updateBackgroundRunningBadge() {
+    const bgCount = state.runningSessionIds.filter((id) => id && id !== state.sessionId).length;
+    els.btnOpenDrawer.classList.toggle("has-bg-running", bgCount > 0);
+    els.btnOpenDrawer.title =
+      bgCount > 0 ? `${bgCount} conversation(s) working in background` : "Open menu";
+  }
+
   function renderSessions() {
     const q = (els.sessionSearch.value || "").trim().toLowerCase();
     const filtered = state.sessions.filter((s) => {
@@ -785,6 +794,7 @@
 
     filtered.forEach((s) => {
       const isActive = s.sessionId === state.sessionId;
+      const isRunningBg = state.runningSessionIds.includes(s.sessionId);
       const isConfirming = state.confirmDeleteSessionId === s.sessionId;
       const isDeleting = state.deletingSessionId === s.sessionId;
 
@@ -792,6 +802,7 @@
       row.className =
         "session-item" +
         (isActive ? " active" : "") +
+        (isRunningBg ? " running" : "") +
         (isConfirming ? " confirming" : "") +
         (isDeleting ? " deleting" : "");
 
@@ -801,16 +812,20 @@
       mainBtn.disabled = isDeleting;
       const title = document.createElement("div");
       title.className = "session-item-title";
-      if (state.runningSessionIds.includes(s.sessionId)) {
-        const runDot = document.createElement("span");
-        runDot.className = "session-running-dot";
-        runDot.title = "Working in background";
-        title.appendChild(runDot);
-      }
-      title.appendChild(document.createTextNode(s.title || "Untitled conversation"));
+      title.textContent = s.title || "Untitled conversation";
       const meta = document.createElement("div");
       meta.className = "session-item-meta";
-      meta.textContent = formatRelativeTime(s.updatedAt);
+      if (isRunningBg) {
+        const pill = document.createElement("span");
+        pill.className = "session-working-pill";
+        const runDot = document.createElement("span");
+        runDot.className = "session-running-dot";
+        pill.append(runDot, document.createTextNode("Working"));
+        meta.appendChild(pill);
+      }
+      const timeSpan = document.createElement("span");
+      timeSpan.textContent = formatRelativeTime(s.updatedAt);
+      meta.appendChild(timeSpan);
       mainBtn.appendChild(title);
       mainBtn.appendChild(meta);
       mainBtn.addEventListener("click", () => {
