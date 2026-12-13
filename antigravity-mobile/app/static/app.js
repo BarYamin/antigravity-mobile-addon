@@ -123,6 +123,68 @@
   };
 
   // ========================================================================
+  // Safe-Area Handling inside Home Assistant Ingress Iframe
+  // ========================================================================
+
+  function isEmbeddedIframe() {
+    try {
+      return window.self !== window.top;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function syncIframeSafeArea() {
+    const rootStyle = document.documentElement.style;
+    if (!isEmbeddedIframe()) {
+      rootStyle.removeProperty("--safe-top-offset");
+      rootStyle.removeProperty("--safe-bottom-offset");
+      rootStyle.removeProperty("--safe-top");
+      rootStyle.removeProperty("--safe-bottom");
+      return;
+    }
+
+    try {
+      const frame = window.frameElement;
+      if (frame && typeof frame.getBoundingClientRect === "function") {
+        const rect = frame.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const topOffset = Math.max(0, Math.round(rect.top));
+          rootStyle.setProperty("--safe-top-offset", `${topOffset}px`);
+          rootStyle.removeProperty("--safe-top");
+
+          const topHeight = window.top && window.top.innerHeight;
+          if (typeof topHeight === "number" && topHeight > 0) {
+            const bottomOffset = Math.max(0, Math.round(topHeight - rect.bottom));
+            rootStyle.setProperty("--safe-bottom-offset", `${bottomOffset}px`);
+            rootStyle.removeProperty("--safe-bottom");
+          }
+          return;
+        }
+      }
+    } catch (_) {
+      // Cross-origin embed: fall back to suppressing redundant top safe-area inset.
+    }
+
+    // Embedded in an iframe where the host frame bounds are unavailable:
+    // the parent shell owns the top safe-area header.
+    rootStyle.setProperty("--safe-top", "0px");
+  }
+
+  function initSafeArea() {
+    syncIframeSafeArea();
+    window.addEventListener("resize", syncIframeSafeArea);
+    window.addEventListener("orientationchange", syncIframeSafeArea);
+    window.addEventListener("load", syncIframeSafeArea);
+    try {
+      if (window.frameElement && typeof ResizeObserver === "function") {
+        const ro = new ResizeObserver(syncIframeSafeArea);
+        ro.observe(window.frameElement);
+      }
+    } catch (_) {}
+  }
+
+  // ========================================================================
   // Theme Handling (syncs with OS / HA Companion App + manual override)
   // ========================================================================
 
@@ -2555,6 +2617,7 @@
   }
 
   // Boot
+  initSafeArea();
   initTheme();
   connectWS();
 })();
