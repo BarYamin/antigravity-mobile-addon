@@ -8,6 +8,8 @@ import logging
 import os
 import re
 import shlex
+import shutil
+import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -406,6 +408,8 @@ class ACPClient:
             item = dict(s)
             sid = str(item.get("sessionId") or "")
             meta = self._session_meta.get(sid) or {}
+            if meta.get("deleted") is True and sid != self.active_session_id and sid not in self._running_tasks:
+                continue
             custom_title = str(meta.get("title") or "").strip()
             if custom_title:
                 item["title"] = custom_title
@@ -413,6 +417,50 @@ class ACPClient:
             enriched.append(item)
         enriched.sort(key=lambda s: 0 if s.get("pinned") else 1)
         return enriched
+
+    def _purge_orphan_session_artifacts(self, session_id: str) -> None:
+        """Remove leftover brain/annotation/summary-DB entries when the conversation file is gone."""
+        home_dir = Path((self.env or {}).get("HOME") or Path.home())
+        base = home_dir / ".gemini" / "antigravity-cli"
+        conv_dir = base / "conversations"
+        if not base.is_dir():
+            return
+        # Only purge if the main conversation file is genuinely absent
+        if (conv_dir / f"{session_id}.db").exists() or (conv_dir / f"{session_id}.pb").exists():
+            return
+
+        brain_dir = base / "brain" / session_id
+        if brain_dir.is_dir():
+            shutil.rmtree(brain_dir, ignore_errors=True)
+
+        ann_dir = base / "annotations"
+        if ann_dir.is_dir():
+            for p in ann_dir.glob(f"{session_id}*"):
+                try:
+                    if p.is_dir():
+                        shutil.rmtree(p, ignore_errors=True)
+                    else:
+                        p.unlink(missing_ok=True)
+                except Exception:
+                    pass
+
+        summary_db = base / "conversation_summaries.db"
+        if summary_db.is_file():
+            try:
+                with sqlite3.connect(str(summary_db), timeout=2.0) as con:
+                    for sql in (
+                        "DELETE FROM conversation_summaries WHERE conversation_id = ?",
+                        "DELETE FROM conversations_fts WHERE conversation_id = ?",
+                        "DELETE FROM conversation_parents WHERE conversation_id = ? OR parent_id = ?",
+                    ):
+                        try:
+                            params = (session_id, session_id) if sql.count("?") == 2 else (session_id,)
+                            con.execute(sql, params)
+                        except sqlite3.Error:
+                            pass
+                    con.commit()
+            except Exception as exc:
+                logger.debug("Orphan summary DB cleanup skipped for %s: %s", session_id, exc)
 
     @staticmethod
     def _default_base_command() -> list[str]:
@@ -1251,12 +1299,17 @@ class ACPClient:
                     or stdout_b.decode("utf-8", errors="replace").strip()
                     or f"Failed to delete conversation (exit {proc.returncode})"
                 )
-                raise RuntimeError(err_msg)
+                if "not found" not in err_msg.lower():
+                    raise RuntimeError(err_msg)
+                logger.info("Conversation %s already missing from CLI store (%s); cleaning ghost entry.", sid, err_msg)
 
-            sessions = await self.list_sessions()
+            self._purge_orphan_session_artifacts(sid)
+
+            res_list = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
+            raw_sessions = res_list.get("sessions") or []
 
             # If ACP cached the deleted session in memory, recycle ACP cleanly when idle
-            if any(s.get("sessionId") == sid for s in sessions) and not self.has_any_running:
+            if any(s.get("sessionId") == sid for s in raw_sessions) and not self.has_any_running:
                 prev_active = self.active_session_id
                 prev_title = self.session_title
                 await self.restart()
@@ -1277,7 +1330,19 @@ class ACPClient:
                     finally:
                         self._loading_session_id = None
                     await self._broadcast({"type": "state_sync", "state": self.snapshot()})
-                sessions = await self.list_sessions()
+                res_list = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
+                raw_sessions = res_list.get("sessions") or []
+
+            # If ACP still reports a ghost entry (e.g. from jetbox_summaries_proto.pb or active turn),
+            # persist a tombstone so it disappears immediately and never resurrects across restarts.
+            if any(s.get("sessionId") == sid for s in raw_sessions):
+                self._session_meta[sid] = {"deleted": True}
+                self._save_session_meta()
+            elif sid in self._session_meta:
+                self._session_meta.pop(sid, None)
+                self._save_session_meta()
+
+            sessions = self._enrich_sessions(raw_sessions)
 
             if deleting_active and not self.active_session_id:
                 await self._new_session_locked()

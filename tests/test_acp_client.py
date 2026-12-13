@@ -934,6 +934,90 @@ for raw in sys.stdin:
         self.assertNotIn("SUPER_SECRET_TOKEN_999", res["text"])
         self.assertIn("Bearer [REDACTED]", res["text"])
 
+    async def test_delete_ghost_session_not_found_purges_and_hides_persistently(self) -> None:
+        import sqlite3
+        import tempfile
+
+        fake_server = r"""
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "Fake", "version": "0.1"}, "agentCapabilities": {"loadSession": True}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-keep"}})
+    elif method == "session/load":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": msg["params"]["sessionId"]}})
+    elif method == "session/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessions": [
+            {"sessionId": "sess-keep", "title": "Real Chat"},
+            {"sessionId": "sess-ghost", "title": ""},
+        ]}})
+"""
+        fake_clean_not_found = (
+            "import sys; sid = sys.argv[-1]; "
+            "sys.stderr.write(f'Error: conversation \"{sid}\" not found\\n'); "
+            "sys.exit(1)"
+        )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_home = Path(tmp) / "home"
+            cli_dir = tmp_home / ".gemini" / "antigravity-cli"
+            (cli_dir / "conversations").mkdir(parents=True)
+            (cli_dir / "brain" / "sess-ghost").mkdir(parents=True)
+            (cli_dir / "brain" / "sess-ghost" / "note.md").write_text("orphan", encoding="utf-8")
+            db_path = cli_dir / "conversation_summaries.db"
+            with sqlite3.connect(str(db_path)) as con:
+                con.execute("CREATE TABLE conversation_summaries (conversation_id TEXT, title TEXT)")
+                con.execute("INSERT INTO conversation_summaries VALUES ('sess-keep', 'Real Chat')")
+                con.execute("INSERT INTO conversation_summaries VALUES ('sess-ghost', '')")
+                con.commit()
+
+            meta_file = Path(tmp) / "session_meta.json"
+            env = {"HOME": str(tmp_home)}
+            client = ACPClient(
+                cwd="/tmp",
+                command=[sys.executable, "-u", "-c", fake_server],
+                clean_command=[sys.executable, "-c", fake_clean_not_found],
+                meta_path=meta_file,
+                env=env,
+            )
+            try:
+                await client.start()
+                await client.new_session()
+                remaining = await client.delete_session("sess-ghost")
+                self.assertEqual([s["sessionId"] for s in remaining], ["sess-keep"])
+                self.assertFalse((cli_dir / "brain" / "sess-ghost").exists())
+                with sqlite3.connect(str(db_path)) as con:
+                    ids = [r[0] for r in con.execute("SELECT conversation_id FROM conversation_summaries").fetchall()]
+                self.assertEqual(ids, ["sess-keep"])
+            finally:
+                await client.stop()
+
+            # A restarted client reading the same session_meta.json still hides the ghost
+            client2 = ACPClient(
+                cwd="/tmp",
+                command=[sys.executable, "-u", "-c", fake_server],
+                meta_path=meta_file,
+                env=env,
+            )
+            try:
+                await client2.start()
+                listed = await client2.list_sessions()
+                self.assertEqual([s["sessionId"] for s in listed], ["sess-keep"])
+            finally:
+                await client2.stop()
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

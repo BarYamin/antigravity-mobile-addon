@@ -2,6 +2,12 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.2.1
+- Fixed deleted conversations occasionally remaining as ghost entries in the conversation list that failed with `"conversation ... not found"` on retry:
+  - Treats `"not found"` from `agy conversations clean` as idempotent during deletion
+  - Automatically cleans up orphan `brain/` directories, `annotations/`, and `conversation_summaries.db` rows when the conversation `.db` file is already gone
+  - Persists a `{"deleted": true}` tombstone in `/data/session_meta.json` whenever ACP still returns a cached/protobuf ghost ID so it disappears immediately and stays hidden across restarts
+
 ## 1.2.0
 - Added automatic **Home Assistant MCP Server** wiring (`enable_ha_mcp: true` by default): on startup, probes Home Assistant's built-in *Model Context Protocol Server* integration (`http://supervisor/core/api/mcp`) and automatically registers/refreshes it in `/data/.gemini/config/mcp_config.json` (`0600`) using Supervisor authentication — with zero manual long-lived tokens, preserving all other MCP servers, and cleanly skipping if HA's MCP Server integration isn't enabled
 - Added belt-and-suspenders `Bearer` token redaction to CLI info commands (`/mcp`, `/usage`, `/plugins`, `/changelog`)
