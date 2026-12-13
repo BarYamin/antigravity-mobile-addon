@@ -9,6 +9,7 @@
   const $ = (id) => document.getElementById(id);
 
   const els = {
+    appShell: $("app"),
     drawer: $("drawer"),
     drawerBackdrop: $("drawer-backdrop"),
     btnOpenDrawer: $("btn-open-drawer"),
@@ -179,10 +180,41 @@
   // Drawer & Terminal View Switching
   // ========================================================================
 
+  const DESKTOP_SIDEBAR_KEY = "ag_desktop_sidebar_collapsed";
+  const desktopMQ = window.matchMedia("(min-width: 960px)");
+
+  function setDesktopSidebarCollapsed(collapsed) {
+    if (!els.appShell) return;
+    els.appShell.classList.toggle("sidebar-collapsed", collapsed);
+    try {
+      localStorage.setItem(DESKTOP_SIDEBAR_KEY, collapsed ? "1" : "0");
+    } catch (_) {}
+  }
+
+  try {
+    if (localStorage.getItem(DESKTOP_SIDEBAR_KEY) === "1" && els.appShell) {
+      els.appShell.classList.add("sidebar-collapsed");
+    }
+  } catch (_) {}
+
   function openDrawer() {
-    els.drawer.classList.add("open");
-    els.drawerBackdrop.classList.add("open");
+    if (desktopMQ.matches) {
+      setDesktopSidebarCollapsed(false);
+    } else {
+      els.drawer.classList.add("open");
+      els.drawerBackdrop.classList.add("open");
+    }
     if (state.wsConnected) sendWS({ type: "list_sessions" });
+  }
+
+  function toggleDrawer() {
+    if (desktopMQ.matches) {
+      const nextCollapsed = !(els.appShell && els.appShell.classList.contains("sidebar-collapsed"));
+      setDesktopSidebarCollapsed(nextCollapsed);
+      if (!nextCollapsed && state.wsConnected) sendWS({ type: "list_sessions" });
+      return;
+    }
+    openDrawer();
   }
 
   function clearDeleteConfirm() {
@@ -205,7 +237,7 @@
     els.drawerBackdrop.classList.remove("open");
   }
 
-  els.btnOpenDrawer.addEventListener("click", openDrawer);
+  els.btnOpenDrawer.addEventListener("click", toggleDrawer);
   els.btnCloseDrawer.addEventListener("click", closeDrawer);
   els.drawerBackdrop.addEventListener("click", closeDrawer);
   els.pillModel.addEventListener("click", () => {
@@ -1720,7 +1752,7 @@
     els.btnSend.classList.toggle("queue-mode", state.isRunning);
     els.btnSend.title = state.isRunning ? "Queue follow-up message" : "Send message";
     els.promptInput.placeholder = state.isRunning
-      ? "Queue a follow-up while working…"
+      ? "Queue follow-up…"
       : "Message Antigravity…";
     if (els.typingLabel) {
       const bgs = state.backgroundActivities || [];

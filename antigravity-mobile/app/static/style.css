@@ -25,6 +25,7 @@
   --diff-del-text: #fca5a5;
   --shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
   --radius: 16px;
+  --content-max-width: 100%;
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
@@ -740,6 +741,7 @@ body {
 
 .main-view,
 .terminal-view {
+  position: relative;
   flex: 1;
   min-width: 0;
   display: flex;
@@ -863,7 +865,8 @@ body {
 }
 
 .messages-container {
-  max-width: 820px;
+  width: 100%;
+  max-width: var(--content-max-width);
   margin: 0 auto;
   display: flex;
   flex-direction: column;
@@ -1667,7 +1670,7 @@ body {
 
 /* Jump to bottom button */
 .scroll-bottom-btn {
-  position: fixed;
+  position: absolute;
   right: 16px;
   bottom: calc(84px + var(--safe-bottom));
   z-index: 20;
@@ -1684,11 +1687,11 @@ body {
 
 /* Slash command popover */
 .slash-popover {
-  position: fixed;
+  position: absolute;
   left: 12px;
   right: 12px;
   bottom: calc(74px + var(--safe-bottom));
-  max-width: 780px;
+  max-width: min(var(--content-max-width), calc(100% - 24px));
   margin: 0 auto;
   max-height: 290px;
   overflow-y: auto;
@@ -1930,7 +1933,8 @@ body {
 }
 
 .queue-preview {
-  max-width: 820px;
+  width: 100%;
+  max-width: var(--content-max-width);
   margin: 0 auto 8px;
   display: flex;
   flex-direction: column;
@@ -1990,7 +1994,8 @@ body {
 }
 
 .attachments-preview {
-  max-width: 820px;
+  width: 100%;
+  max-width: var(--content-max-width);
   margin: 0 auto 8px;
   display: flex;
   gap: 8px;
@@ -2031,7 +2036,8 @@ body {
 }
 
 .composer {
-  max-width: 820px;
+  width: 100%;
+  max-width: var(--content-max-width);
   margin: 0 auto;
   display: flex;
   align-items: flex-end;
@@ -2069,6 +2075,7 @@ body {
 
 .prompt-input {
   flex: 1;
+  min-width: 0;
   min-height: 38px;
   max-height: 150px;
   border: none;
@@ -2080,6 +2087,12 @@ body {
   padding: 8px 4px;
   resize: none;
   outline: none;
+}
+
+.prompt-input::placeholder {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .send-btn,
@@ -2262,18 +2275,126 @@ a.primary-btn {
   z-index: 60;
 }
 
-/* Desktop Sidebar Layout */
+/* Adaptive Tablet & Desktop Layouts (per-client viewport, zero cross-contamination) */
+@media (min-width: 768px) {
+  :root {
+    --content-max-width: 920px;
+  }
+
+  .messages-scroll {
+    padding: 18px 20px 28px;
+  }
+
+  .composer-wrap {
+    padding: 10px 20px calc(10px + var(--safe-bottom));
+  }
+
+  .modal-card {
+    width: min(620px, 92vw);
+  }
+}
+
 @media (min-width: 960px) {
+  :root {
+    --content-max-width: clamp(880px, 90%, 1240px);
+  }
+
   .drawer {
     position: relative;
     transform: none;
     width: 300px;
+    flex-shrink: 0;
     box-shadow: none;
+    transition: width 0.2s ease, opacity 0.18s ease;
   }
+
+  .app-shell.sidebar-collapsed .drawer {
+    width: 0;
+    min-width: 0;
+    border-right: none;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+
   .drawer-backdrop,
-  #btn-open-drawer,
   #btn-close-drawer {
     display: none !important;
+  }
+
+  .topbar {
+    padding: 10px 18px;
+    gap: 12px;
+  }
+
+  .topbar-center {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .topbar-title-row {
+    min-width: 0;
+    flex: 1;
+  }
+
+  .chat-title {
+    font-size: 16px;
+  }
+
+  .topbar-sub {
+    flex-shrink: 0;
+  }
+
+  .meta-pill {
+    max-width: 260px;
+    font-size: 12px;
+    padding: 4px 10px;
+  }
+
+  .messages-scroll {
+    padding: 20px 28px 28px;
+  }
+
+  .composer-wrap {
+    padding: 12px 28px calc(12px + var(--safe-bottom));
+  }
+
+  .msg-user {
+    max-width: min(76%, 760px);
+  }
+
+  .empty-state {
+    max-width: 640px;
+  }
+
+  .modal-card {
+    width: min(680px, 90vw);
+  }
+}
+
+@media (min-width: 1400px) {
+  :root {
+    --content-max-width: clamp(1060px, 88%, 1440px);
+  }
+
+  .drawer {
+    width: 320px;
+  }
+
+  .messages-scroll {
+    padding: 22px 36px 32px;
+  }
+
+  .composer-wrap {
+    padding: 12px 36px calc(12px + var(--safe-bottom));
+  }
+}
+
+@media (min-width: 1800px) {
+  :root {
+    --content-max-width: clamp(1280px, 84%, 1600px);
   }
 }
 

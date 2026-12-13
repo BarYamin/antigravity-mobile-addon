@@ -2,6 +2,14 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.2.2
+- **Adaptive desktop, tablet & mobile layouts (100% per-client, zero cross-contamination)**:
+  - Replaced hardcoded `820px` max-width caps with a responsive `--content-max-width` scaling cleanly from full-width mobile up to `1240px`–`1600px` on macOS/desktop and wide monitors
+  - Added a single-row desktop topbar (`>= 960px`) with wider model/mode pills (`260px`) and wider desktop modals (`680px`)
+  - Made the desktop sidebar collapsible via the **☰** button (persisted strictly in that browser's `localStorage`, so simultaneous mobile and desktop sessions scale independently)
+  - Anchored `/` slash popover and `↓ Latest` pill to `.main-view` so they stay centered over the chat column regardless of desktop sidebar state
+- **Mobile queue placeholder fix**: Shortened the in-flight placeholder to `"Queue follow-up…"` and added single-line ellipsis on `.prompt-input::placeholder` (`min-width: 0`) so it never wraps or clips on narrow phone screens
+
 ## 1.2.1
 - Fixed deleted conversations occasionally remaining as ghost entries in the conversation list that failed with `"conversation ... not found"` on retry:
   - Treats `"not found"` from `agy conversations clean` as idempotent during deletion
