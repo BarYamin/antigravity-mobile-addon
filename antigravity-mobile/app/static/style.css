@@ -2515,8 +2515,15 @@ a.primary-btn {
   gap: 8px;
 }
 
+.artifact-row-wrap {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+}
+
 .artifact-row {
-  width: 100%;
+  flex: 1;
+  min-width: 0;
   text-align: left;
   background: var(--surface-2);
   color: var(--text);
@@ -2527,6 +2534,26 @@ a.primary-btn {
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+
+.artifact-dl-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  flex-shrink: 0;
+  background: var(--surface-2);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.artifact-dl-btn:hover,
+.artifact-dl-btn:active {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 .artifact-row:hover,
@@ -2555,6 +2582,23 @@ a.primary-btn {
 .artifact-kind-image {
   background: rgba(34, 197, 94, 0.14);
   color: var(--success);
+}
+
+.artifact-kind-file {
+  background: var(--surface-elevated);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+}
+
+.artifact-scope-pill {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-elevated);
+  color: var(--text-muted);
+  border: 1px solid var(--border);
+  flex-shrink: 0;
 }
 
 .artifact-name {
@@ -2606,6 +2650,31 @@ a.primary-btn {
 .artifact-toolbar-actions {
   display: flex;
   gap: 6px;
+  flex-wrap: wrap;
+}
+
+.artifact-dl-action {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.artifact-file-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 16px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--card-radius);
+}
+
+.artifact-file-card-name {
+  font-size: 14.5px;
+  font-weight: 600;
+  word-break: break-all;
 }
 
 .artifact-detail-summary {

@@ -523,6 +523,9 @@ class ACPClient:
     def resolve_artifact_image(self, session_id: str, name: str) -> tuple[Path, str]:
         return _artifacts.resolve_artifact_image(session_id, name, env=self.env)
 
+    def resolve_artifact_download(self, session_id: str, name: str) -> tuple[Path, str, str]:
+        return _artifacts.resolve_artifact_download(session_id, name, env=self.env)
+
     def _custom_title(self, session_id: str | None) -> str | None:
         if not session_id:
             return None

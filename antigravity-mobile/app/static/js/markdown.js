@@ -178,7 +178,7 @@
       btn.addEventListener("click", async () => {
         const filePath = btn.getAttribute("data-file-path") || btn.textContent || "";
         const artMatch = filePath.match(
-          /\/brain\/([A-Za-z0-9][A-Za-z0-9_-]{1,127})\/([A-Za-z0-9][A-Za-z0-9._-]{0,199})(?:#.*)?$/
+          /\/brain\/([A-Za-z0-9][A-Za-z0-9_-]{1,127})\/((?:scratch\/)?[A-Za-z0-9][A-Za-z0-9._-]{0,199})(?:#.*)?$/
         );
         if (
           typeof onOpenArtifact === "function" &&
