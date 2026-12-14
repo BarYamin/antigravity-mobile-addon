@@ -83,6 +83,19 @@ class TestAddonPackaging(unittest.TestCase):
         self.assertIn("./terminal/", js)
         self.assertIsNone(re.search(r"https?://cdn\.", html))
 
+    def test_frontend_safe_area_iframe_handling(self) -> None:
+        css = (ADDON / "app/static/style.css").read_text(encoding="utf-8")
+        js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
+
+        self.assertIn("--safe-top-offset: 0px;", css)
+        self.assertIn("--safe-bottom-offset: 0px;", css)
+        self.assertIn("env(safe-area-inset-top, 0px) - var(--safe-top-offset)", css)
+        self.assertIn("env(safe-area-inset-bottom, 0px) - var(--safe-bottom-offset)", css)
+        self.assertIn("initSafeArea()", js)
+        self.assertIn("window.frameElement", js)
+        self.assertIn("--safe-top-offset", js)
+        self.assertIn("--safe-bottom-offset", js)
+
     def test_js_syntax_with_node(self) -> None:
         for js_file in [
             ADDON / "app/static/app.js",

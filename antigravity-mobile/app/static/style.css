@@ -26,8 +26,10 @@
   --shadow: 0 8px 30px rgba(0, 0, 0, 0.4);
   --radius: 16px;
   --content-max-width: 100%;
-  --safe-top: env(safe-area-inset-top, 0px);
-  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-top-offset: 0px;
+  --safe-bottom-offset: 0px;
+  --safe-top: max(0px, calc(env(safe-area-inset-top, 0px) - var(--safe-top-offset)));
+  --safe-bottom: max(0px, calc(env(safe-area-inset-bottom, 0px) - var(--safe-bottom-offset)));
 }
 
 [data-theme="light"] {
