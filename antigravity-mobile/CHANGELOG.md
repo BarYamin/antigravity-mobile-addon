@@ -2,6 +2,13 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.5.0
+- **Message Timestamps**:
+  - Added subtle local-time timestamps in the bottom-right corner of user and agent text bubbles (operation steps, reasoning cards, and plans stay clean without timestamps)
+  - Backfills historical timestamps from `transcript.jsonl` when loading past conversations (`session/load`)
+- **Settings Navigation Fix**:
+  - Clicking a conversation or **New Chat** in the sidebar while viewing **Settings** (or **Terminal**) now automatically returns to the chat view
+
 ## 1.4.0
 - **Selectable UI Themes & Optional Minimal Theme** ([#4](https://github.com/BarYamin/antigravity-mobile-addon/pull/4) by @domgrimm):
   - Added a scalable, CSS-token-driven `UI_THEMES` registry (`Default` and optional `Minimal`) configurable per device under **Settings → Appearance** alongside Auto/Dark/Light color schemes
