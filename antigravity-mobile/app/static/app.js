@@ -19,20 +19,17 @@
     btnRefreshSessions: $("btn-refresh-sessions"),
     sessionSearch: $("session-search"),
     sessionsList: $("sessions-list"),
-    selectModel: $("select-model"),
-    selectThinking: $("select-thinking"),
-    selectMode: $("select-mode"),
-    drawerControlsPanel: $("drawer-controls-panel"),
-    drawerToolsPanel: $("drawer-tools-panel"),
-    controlsSummaryMeta: $("controls-summary-meta"),
-    usageLabel: $("usage-label"),
-    usageFill: $("usage-fill"),
     agentVersion: $("agent-version"),
-    btnOpenLogin: $("btn-open-login"),
     btnOpenTerminal: $("btn-open-terminal"),
-    btnTheme: $("btn-theme"),
-    themeLabel: $("theme-label"),
-    btnReconnect: $("btn-reconnect"),
+    btnOpenSettings: $("btn-open-settings"),
+    settingsRowMeta: $("settings-row-meta"),
+    settingsView: $("settings-view"),
+    settingsScroll: $("settings-scroll"),
+    settingsBody: $("settings-body"),
+    settingsTitle: $("settings-title"),
+    btnSettingsBack: $("btn-settings-back"),
+    settingsBackLabel: $("settings-back-label"),
+    btnSettingsDone: $("btn-settings-done"),
     loginModal: $("login-modal"),
     btnCloseLogin: $("btn-close-login"),
     loginLoading: $("login-loading"),
@@ -120,6 +117,19 @@
     autoScroll: true,
     terminalLoaded: false,
     login: { active: false, status: "idle", url: "", error: "" },
+    authRequired: false,
+    agentVersion: "",
+    settings: {
+      page: null,
+      data: null,
+      usage: null,
+      usageLoading: false,
+      busy: {},
+      confirmKey: null,
+      confirmTimer: null,
+      notice: null,
+      addonChanged: false,
+    },
   };
 
   // ========================================================================
@@ -188,25 +198,40 @@
   // Theme Handling (syncs with OS / HA Companion App + manual override)
   // ========================================================================
 
-  function initTheme() {
-    const saved = localStorage.getItem("agy_theme");
-    const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    applyTheme(saved || (prefersDark ? "dark" : "light"));
+  const colorSchemeMQ = window.matchMedia("(prefers-color-scheme: dark)");
+
+  function getThemePreference() {
+    try {
+      const saved = localStorage.getItem("agy_theme");
+      if (saved === "light" || saved === "dark") return saved;
+    } catch (_) {}
+    return "system";
   }
 
-  function applyTheme(theme) {
+  function setThemePreference(pref) {
+    try {
+      if (pref === "system") localStorage.removeItem("agy_theme");
+      else localStorage.setItem("agy_theme", pref);
+    } catch (_) {}
+    applyTheme();
+  }
+
+  function applyTheme() {
+    const pref = getThemePreference();
+    const theme = pref === "system" ? (colorSchemeMQ.matches ? "dark" : "light") : pref;
     document.documentElement.setAttribute("data-theme", theme);
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute("content", theme === "light" ? "#ffffff" : "#111318");
-    els.themeLabel.textContent = theme === "light" ? "Dark" : "Light";
   }
 
-  els.btnTheme.addEventListener("click", () => {
-    const cur = document.documentElement.getAttribute("data-theme") || "dark";
-    const next = cur === "dark" ? "light" : "dark";
-    localStorage.setItem("agy_theme", next);
-    applyTheme(next);
-  });
+  function initTheme() {
+    applyTheme();
+    const onChange = () => {
+      if (getThemePreference() === "system") applyTheme();
+    };
+    if (colorSchemeMQ.addEventListener) colorSchemeMQ.addEventListener("change", onChange);
+    else if (colorSchemeMQ.addListener) colorSchemeMQ.addListener(onChange);
+  }
 
   // ========================================================================
   // Toast & Banners
@@ -302,17 +327,12 @@
   els.btnOpenDrawer.addEventListener("click", toggleDrawer);
   els.btnCloseDrawer.addEventListener("click", closeDrawer);
   els.drawerBackdrop.addEventListener("click", closeDrawer);
-  els.pillModel.addEventListener("click", () => {
-    if (els.drawerControlsPanel) els.drawerControlsPanel.open = true;
-    openDrawer();
-  });
-  els.pillMode.addEventListener("click", () => {
-    if (els.drawerControlsPanel) els.drawerControlsPanel.open = true;
-    openDrawer();
-  });
+  els.pillModel.addEventListener("click", () => openSettings("session"));
+  els.pillMode.addEventListener("click", () => openSettings("session"));
 
   function openTerminalView() {
     closeDrawer();
+    closeSettingsView({ silent: true });
     els.chatView.classList.add("hidden");
     els.terminalView.classList.remove("hidden");
     if (!state.terminalLoaded) {
@@ -419,7 +439,6 @@
     }
   }
 
-  els.btnOpenLogin.addEventListener("click", startGoogleLogin);
   els.btnCloseLogin.addEventListener("click", closeLoginModal);
   els.btnNewLoginUrl.addEventListener("click", startGoogleLogin);
   els.btnCopyLoginUrl.addEventListener("click", async () => {
@@ -465,6 +484,7 @@
       state.reconnectAttempt = 0;
       setConnStatus(state.acpConnected ? "online" : "connecting");
       sendWS({ type: "list_sessions" });
+      if (state.settings.page) sendWS({ type: "settings_get" });
     });
 
     ws.addEventListener("message", (ev) => {
@@ -534,8 +554,9 @@
         state.acpConnected = Boolean(msg.connected);
         setConnStatus(state.acpConnected ? "online" : "offline");
         if (msg.agentInfo && msg.agentInfo.version) {
-          els.agentVersion.textContent = "ACP v" + msg.agentInfo.version;
+          setAgentVersion(msg.agentInfo.version);
         }
+        if (state.settings.page) renderSettings();
         if (msg.error) {
           showBanner(msg.error, {
             isError: true,
@@ -549,6 +570,8 @@
         }
         break;
       case "auth_required":
+        state.authRequired = true;
+        if (state.settings.page) renderSettings();
         showBanner("Sign in with Google to start chatting.", {
           isError: false,
           actions: [
@@ -716,7 +739,29 @@
         break;
       }
       case "local_command_result":
+        if (msg.command === "usage" && state.settings.usageLoading) {
+          state.settings.usageLoading = false;
+          state.settings.usage = msg.data || { text: msg.text || "" };
+          if (state.settings.page) renderSettings();
+          break;
+        }
         renderLocalCommandResult(msg);
+        break;
+      case "settings_state":
+        state.settings.data = msg.settings || null;
+        state.settings.busy = {};
+        if (state.settings.page) renderSettings();
+        break;
+      case "settings_result":
+        if (msg.ok && msg.action === "addon") state.settings.addonChanged = true;
+        if (!msg.ok && msg.action === "agy") state.settings.agyChanged = false;
+        state.settings.notice = { ok: Boolean(msg.ok), text: msg.message || (msg.ok ? "Saved" : "Something went wrong") };
+        if (msg.ok && msg.action === "logout") {
+          state.authRequired = true;
+          sendWS({ type: "restart_acp" });
+        }
+        if (msg.ok) showToast(msg.message || "Saved");
+        if (state.settings.page) renderSettings();
         break;
       case "queue_update":
         if (!msg.sessionId || msg.sessionId === state.sessionId) {
@@ -759,8 +804,10 @@
     state.acpConnected = Boolean(s.connected);
     setConnStatus(state.wsConnected ? (state.acpConnected ? "online" : "connecting") : "offline");
     if (s.agentInfo && s.agentInfo.version) {
-      els.agentVersion.textContent = "ACP v" + s.agentInfo.version;
+      setAgentVersion(s.agentInfo.version);
     }
+    state.authRequired = Boolean(s.authRequired);
+    state.workingDir = s.workingDir || "";
     state.sessionId = s.sessionId || null;
     state.title = s.title || "New Chat";
     state.isRunning = Boolean(s.isRunning);
@@ -815,7 +862,13 @@
       hideBanner();
     }
 
+    if (state.settings.page) renderSettings();
     scrollToBottom(true);
+  }
+
+  function setAgentVersion(version) {
+    state.agentVersion = String(version || "");
+    els.agentVersion.textContent = state.agentVersion ? `agy ${state.agentVersion} · Home Assistant` : "Home Assistant";
   }
 
   function appendTimelineText(role, text) {
@@ -856,26 +909,14 @@
   // Controls, Usage & Sessions Rendering
   // ========================================================================
 
-  function renderControls() {
+  function getSessionControls() {
     const modelOpt = state.configOptions.find((c) => c.id === "model");
     const thinkOpt = state.configOptions.find((c) => c.id === "thought_level");
     const modeOpt = state.configOptions.find((c) => c.id === "mode");
-
-    populateSelect(
-      els.selectModel,
-      modelOpt ? modelOpt.options : [],
-      modelOpt ? modelOpt.currentValue : ""
-    );
-    populateSelect(
-      els.selectThinking,
-      thinkOpt ? thinkOpt.options : [],
-      thinkOpt ? thinkOpt.currentValue : ""
-    );
-
     const rawModeOptions =
       modeOpt && modeOpt.options
         ? modeOpt.options
-        : (state.modes.availableModes || []).map((m) => ({ value: m.id, name: m.name }));
+        : (state.modes.availableModes || []).map((m) => ({ value: m.id, name: m.name, description: m.description }));
     const modeOptions = rawModeOptions.map((m) => ({ ...m }));
     if (state.allowTurbo && !modeOptions.some((m) => m.value === "turbo")) {
       modeOptions.push({ value: "turbo", name: "⚡ Turbo" });
@@ -884,78 +925,56 @@
       state.modes.currentModeId || (modeOpt && modeOpt.currentValue) || "default";
     const isTurboActive = state.turboMode && rawCurrentMode !== "plan";
     const effectiveMode = isTurboActive ? "turbo" : rawCurrentMode;
-    populateSelect(els.selectMode, modeOptions, effectiveMode);
-
-    const activeModelObj = (modelOpt?.options || []).find((o) => o.value === modelOpt?.currentValue);
-    const activeThinkObj = (thinkOpt?.options || []).find((o) => o.value === thinkOpt?.currentValue);
-    const activeModeObj = modeOptions.find((o) => o.value === effectiveMode);
-
-    const modelText = activeModelObj ? activeModelObj.name : "Model";
-    const thinkShort = activeThinkObj ? ` · ${activeThinkObj.name}` : "";
-    els.pillModel.textContent = modelText + thinkShort;
-    els.pillMode.textContent = isTurboActive
-      ? "⚡ Turbo"
-      : activeModeObj
-      ? activeModeObj.name
-      : effectiveMode;
-    els.pillMode.classList.toggle("turbo", isTurboActive);
-    updateControlsSummaryMeta();
+    const activeModel = (modelOpt?.options || []).find((o) => o.value === modelOpt?.currentValue) || null;
+    const activeThink = (thinkOpt?.options || []).find((o) => o.value === thinkOpt?.currentValue) || null;
+    const activeMode = modeOptions.find((o) => o.value === effectiveMode) || null;
+    return { modelOpt, thinkOpt, modeOptions, effectiveMode, isTurboActive, activeModel, activeThink, activeMode };
   }
 
-  function updateControlsSummaryMeta() {
-    if (!els.controlsSummaryMeta) return;
-    const modeLabel = els.pillMode.textContent || "";
+  function contextPercent() {
     const used = Number(state.usage.used || 0);
     const size = Number(state.usage.size || 0);
-    const pct = size > 0 ? Math.min(100, Math.round((used / size) * 100)) : 0;
-    els.controlsSummaryMeta.textContent = size > 0 ? `${modeLabel} · ${pct}%` : modeLabel;
+    return size > 0 ? Math.min(100, Math.round((used / size) * 100)) : null;
   }
 
-  function populateSelect(selectEl, options, currentValue) {
-    selectEl.innerHTML = "";
-    if (!options || !options.length) {
-      const opt = document.createElement("option");
-      opt.textContent = "—";
-      selectEl.appendChild(opt);
-      selectEl.disabled = true;
-      return;
-    }
-    selectEl.disabled = false;
-    options.forEach((o) => {
-      const opt = document.createElement("option");
-      opt.value = o.value;
-      opt.textContent = o.name || o.value;
-      if (o.value === currentValue) opt.selected = true;
-      selectEl.appendChild(opt);
-    });
+  function renderControls() {
+    const c = getSessionControls();
+    const modelText = c.activeModel ? c.activeModel.name : "Model";
+    els.pillModel.textContent = modelText + (c.activeThink ? ` · ${c.activeThink.name}` : "");
+    els.pillMode.textContent = c.isTurboActive ? "⚡ Turbo" : c.activeMode ? c.activeMode.name : c.effectiveMode;
+    els.pillMode.classList.toggle("turbo", c.isTurboActive);
+    updateSettingsRowMeta();
+    if (state.settings.page === "session" || state.settings.page === "index") renderSettings();
   }
 
-  els.selectModel.addEventListener("change", () => {
-    sendWS({ type: "set_config", configId: "model", value: els.selectModel.value });
-  });
+  function updateSettingsRowMeta() {
+    if (!els.settingsRowMeta) return;
+    const c = getSessionControls();
+    const model = c.activeModel ? c.activeModel.name.replace(/\s*\(.*\)$/, "") : "";
+    const mode = c.isTurboActive ? "Turbo" : c.activeMode ? c.activeMode.name : "";
+    els.settingsRowMeta.textContent = [model, mode].filter(Boolean).join(" · ");
+  }
 
-  els.selectThinking.addEventListener("change", () => {
-    sendWS({ type: "set_config", configId: "thought_level", value: els.selectThinking.value });
-  });
+  function setSessionModel(value) {
+    sendWS({ type: "set_config", configId: "model", value });
+  }
 
-  els.selectMode.addEventListener("change", () => {
-    const chosen = els.selectMode.value;
+  function setSessionEffort(value) {
+    sendWS({ type: "set_config", configId: "thought_level", value });
+  }
+
+  function setSessionMode(chosen) {
     if (chosen === "turbo" && !state.turboMode) {
-      showToast("Switching to ⚡ Turbo…");
+      showToast("Switching to Turbo…");
     } else if (state.turboMode && chosen !== "plan" && chosen !== "turbo") {
       showToast("Switching out of Turbo…");
     }
     sendWS({ type: "set_mode", modeId: chosen });
-  });
+  }
 
   function renderUsage() {
-    const used = Number(state.usage.used || 0);
-    const size = Number(state.usage.size || 0);
-    const pct = size > 0 ? Math.min(100, Math.round((used / size) * 100)) : 0;
-    els.usageFill.style.width = pct + "%";
-    els.usageLabel.textContent =
-      size > 0 ? `${pct}% (${formatCompactNum(used)} / ${formatCompactNum(size)})` : "0%";
-    updateControlsSummaryMeta();
+    updateSettingsRowMeta();
+    if (state.settings.page === "session" || state.settings.page === "index") renderSettings();
   }
 
   function formatCompactNum(n) {
@@ -1249,11 +1268,6 @@
   }
   els.btnNewChat.addEventListener("click", startNewChat);
   els.btnTopNew.addEventListener("click", startNewChat);
-  els.btnReconnect.addEventListener("click", () => {
-    closeDrawer();
-    showToast("Restarting ACP…");
-    sendWS({ type: "restart_acp" });
-  });
 
   function formatRelativeTime(iso) {
     if (!iso) return "";
@@ -2160,6 +2174,9 @@
     } else if (els.drawer && els.drawer.classList.contains("open")) {
       closeDrawer();
       e.preventDefault();
+    } else if (state.settings.page) {
+      settingsGoBack();
+      e.preventDefault();
     } else if (els.slashPopover && !els.slashPopover.classList.contains("hidden")) {
       hideSlashPopover();
       e.preventDefault();
@@ -2222,6 +2239,7 @@
     { name: "usage", description: "Show account quota usage & reset timers", tag: "app", instant: true },
     { name: "model", description: "Open model & thinking level selector", tag: "app", instant: true },
     { name: "mode", description: "Open execution mode selector", tag: "app", instant: true },
+    { name: "settings", description: "Open settings for agy, this chat and the add-on", tag: "app", instant: true },
     { name: "conversations", description: "Browse, resume, or delete conversations", tag: "app", instant: true },
     { name: "new", description: "Start a new conversation", tag: "app", instant: true },
     { name: "clear", description: "Clear screen and start a new conversation", tag: "app", instant: true },
@@ -2273,16 +2291,12 @@
       startNewChat();
       return;
     }
-    if (name === "model") {
-      if (els.drawerControlsPanel) els.drawerControlsPanel.open = true;
-      openDrawer();
-      setTimeout(() => els.selectModel.focus(), 120);
+    if (name === "model" || name === "mode") {
+      openSettings("session");
       return;
     }
-    if (name === "mode") {
-      if (els.drawerControlsPanel) els.drawerControlsPanel.open = true;
-      openDrawer();
-      setTimeout(() => els.selectMode.focus(), 120);
+    if (name === "settings") {
+      openSettings("index");
       return;
     }
     if (name === "conversations") {
@@ -2619,6 +2633,1032 @@
       els.attachmentsPreview.appendChild(chip);
     });
   }
+
+
+  // ========================================================================
+  // Settings View: this chat, agy settings.json, add-on options, agy CLI
+  // ========================================================================
+
+  const SETTINGS_PAGES = {
+    index: "Settings",
+    session: "This chat",
+    permissions: "Permissions",
+    integrations: "Integrations",
+    account: "Account & system",
+  };
+
+  const MODE_DESCRIPTIONS = {
+    default: "Asks before every file edit and command.",
+    "accept-edits": "Approves workspace file edits; still asks before commands and MCP calls.",
+    auto: "Approves edits and safe commands; asks before irreversible actions.",
+    plan: "Reads only and proposes a plan before changing anything.",
+    turbo: "Skips every permission prompt (--dangerously-skip-permissions).",
+  };
+
+  const RULE_TYPES = ["command", "read_file", "write_file", "read_url", "mcp"];
+  const PERMISSION_PRESETS = [
+    {
+      id: "read_ha",
+      label: "Read files in workspace",
+      desc: "Read YAML, logs, and config in /homeassistant without asking.",
+      rules: ["read_file(/homeassistant)"],
+    },
+    {
+      id: "write_ha",
+      label: "Edit files in workspace",
+      desc: "Create and edit files in /homeassistant (YAML backups still run).",
+      rules: ["write_file(/homeassistant)"],
+    },
+    {
+      id: "ha_read",
+      label: "Read-only Home Assistant queries",
+      desc: "Check states, logs, templates, dashboards, and config (ha-api / ha).",
+      rules: [
+        "command(ha-api states)",
+        "command(ha-api state)",
+        "command(ha-api services)",
+        "command(ha-api logs)",
+        "command(ha-api check)",
+        "command(ha-api template)",
+        "command(ha-api cache)",
+        "command(ha-api dashboards)",
+        "command(ha core check)",
+        "read_file(/tmp/ha_entity_cache.tsv)",
+      ],
+    },
+    {
+      id: "ha_control",
+      label: "Device control & reloads",
+      desc: "Toggle entities, call HA services, and hot-reload YAML (ha-api).",
+      rules: [
+        "command(ha-api toggle)",
+        "command(ha-api quick-call)",
+        "command(ha-api call)",
+        "command(ha-api reload)",
+      ],
+    },
+    {
+      id: "shell_read",
+      label: "Read-only shell inspection",
+      desc: "List files, search YAML, and lint syntax (ls, rg, grep, yamllint).",
+      rules: [
+        "command(ls)",
+        "command(cat)",
+        "command(head)",
+        "command(tail)",
+        "command(grep)",
+        "command(rg)",
+        "command(find)",
+        "command(awk)",
+        "command(yamllint)",
+      ],
+    },
+    {
+      id: "ha_mcp",
+      label: "Home Assistant MCP tools",
+      desc: "Run built-in Home Assistant MCP server tools without asking.",
+      rules: ["mcp(home-assistant/*)"],
+    },
+  ];
+  const CHEVRON =
+    '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M9 6l6 6-6 6"/></svg>';
+  const CROSS =
+    '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+
+  const settingsDrafts = {};
+
+  function h(tag, props, ...kids) {
+    const el = document.createElement(tag);
+    if (props) {
+      Object.entries(props).forEach(([k, v]) => {
+        if (v === null || v === undefined || v === false) return;
+        if (k === "class") el.className = v;
+        else if (k === "text") el.textContent = v;
+        else if (k === "html") el.innerHTML = v;
+        else if (k === "value") el.value = v;
+        else if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2).toLowerCase(), v);
+        else if (v === true) el.setAttribute(k, "");
+        else el.setAttribute(k, String(v));
+      });
+    }
+    kids.flat(Infinity).forEach((c) => {
+      if (c === null || c === undefined || c === false) return;
+      el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+    });
+    return el;
+  }
+
+  function sData() {
+    return state.settings.data || {};
+  }
+
+  function openSettings(page = "index") {
+    closeDrawer();
+    els.terminalView.classList.add("hidden");
+    els.chatView.classList.add("hidden");
+    els.settingsView.classList.remove("hidden");
+    const changedPage = state.settings.page !== page;
+    state.settings.page = page;
+    sendWS({ type: "settings_get" });
+    if ((page === "account" || page === "index") && !state.settings.usage && !state.settings.usageLoading) {
+      requestSettingsUsage();
+    }
+    renderSettings();
+    if (changedPage) els.settingsScroll.scrollTop = 0;
+  }
+
+  function closeSettingsView({ silent = false } = {}) {
+    if (!state.settings.page) return;
+    state.settings.page = null;
+    els.settingsView.classList.add("hidden");
+    if (!silent) els.chatView.classList.remove("hidden");
+  }
+
+  function settingsGoBack() {
+    if (state.settings.page && state.settings.page !== "index") openSettings("index");
+    else closeSettingsView();
+  }
+
+  function requestSettingsUsage() {
+    state.settings.usageLoading = true;
+    sendWS({ type: "run_local_command", command: "usage" });
+  }
+
+  function agyUpdate(patch) {
+    const d = sData();
+    if (d.agy) Object.assign(d.agy, patch);
+    const keys = Object.keys(patch || {});
+    if (keys.some((k) => k !== "model")) {
+      state.settings.agyChanged = true;
+    }
+    sendWS({ type: "settings_update", scope: "agy", patch });
+    renderSettings();
+  }
+
+  function addonUpdate(patch) {
+    const d = sData();
+    if (d.addon) Object.assign(d.addon, patch);
+    sendWS({ type: "settings_update", scope: "addon", patch });
+    renderSettings();
+  }
+
+  function settingsAction(action, args = {}) {
+    state.settings.busy[action + ":" + (args.name || "")] = true;
+    state.settings.confirmKey = null;
+    sendWS({ type: "settings_action", action, args });
+    renderSettings();
+  }
+
+  function isBusy(action, name) {
+    if (name !== undefined) return Boolean(state.settings.busy[action + ":" + name]);
+    return Object.keys(state.settings.busy).some((k) => k.startsWith(action + ":"));
+  }
+
+  // --- building blocks ---------------------------------------------------
+
+  function setHeader(title, key) {
+    return h("div", { class: "set-h" }, h("h2", { text: title }), key ? h("span", { class: "set-key", text: key }) : null);
+  }
+
+  function setGroup(...rows) {
+    return h("div", { class: "set-group" }, rows);
+  }
+
+  function setNote(text, cls = "") {
+    return h("p", { class: "set-note " + cls, text });
+  }
+
+  function labelBlock(label, key, desc) {
+    return h(
+      "span",
+      { class: "set-label" },
+      label,
+      key ? h("span", { class: "set-key", text: key }) : null,
+      desc ? h("span", { class: "set-desc", text: desc }) : null
+    );
+  }
+
+  function linkRow(label, value, page, key) {
+    return h(
+      "button",
+      { class: "set-row set-link", type: "button", onclick: () => openSettings(page) },
+      labelBlock(label, key),
+      value !== undefined && value !== null && value !== "" ? h("span", { class: "set-value", text: value }) : null,
+      h("span", { class: "set-chevron", html: CHEVRON })
+    );
+  }
+
+  function valueRow(label, value, key, desc) {
+    return h("div", { class: "set-row" }, labelBlock(label, key, desc), h("span", { class: "set-value", text: value }));
+  }
+
+  function switchEl(on, label, onToggle, disabled) {
+    return h(
+      "button",
+      {
+        class: "set-switch" + (on ? " on" : ""),
+        type: "button",
+        role: "switch",
+        "aria-checked": on ? "true" : "false",
+        "aria-label": label,
+        disabled: Boolean(disabled),
+        onclick: () => onToggle(!on),
+      },
+      h("i")
+    );
+  }
+
+  function toggleRow(label, key, on, onToggle, { disabled = false, desc = "" } = {}) {
+    return h("div", { class: "set-row" }, labelBlock(label, key, desc), switchEl(on, label, onToggle, disabled));
+  }
+
+  function segmented(label, options, current, onPick, { disabled = false } = {}) {
+    return h(
+      "div",
+      { class: "set-seg", role: "group", "aria-label": label },
+      options.map((o) =>
+        h("button", {
+          type: "button",
+          class: o.value === current ? "on" : "",
+          "aria-pressed": o.value === current ? "true" : "false",
+          disabled: disabled || Boolean(o.disabled),
+          text: o.name,
+          onclick: () => onPick(o.value),
+        })
+      )
+    );
+  }
+
+  function radioRow(title, desc, tag, selected, onPick, { disabled = false } = {}) {
+    return h(
+      "button",
+      {
+        class: "set-row set-radio" + (selected ? " on" : ""),
+        type: "button",
+        role: "radio",
+        "aria-checked": selected ? "true" : "false",
+        disabled,
+        onclick: onPick,
+      },
+      h("span", { class: "set-radio-dot", "aria-hidden": "true" }, h("i")),
+      labelBlock(title, null, desc),
+      tag ? h("span", { class: "set-key set-tag", text: tag }) : null
+    );
+  }
+
+  function btn(label, onClick, { cls = "", disabled = false, busy = false } = {}) {
+    return h("button", {
+      type: "button",
+      class: "set-btn " + cls,
+      disabled: disabled || busy,
+      text: busy ? "Working…" : label,
+      onclick: onClick,
+    });
+  }
+
+  // Two-tap confirm for anything that deletes or signs out.
+  function confirmBtn(key, label, onConfirm, { cls = "danger", disabled = false, busy = false } = {}) {
+    const armed = state.settings.confirmKey === key;
+    return btn(armed ? "Tap again to confirm" : label, () => {
+      if (armed) {
+        clearTimeout(state.settings.confirmTimer);
+        state.settings.confirmKey = null;
+        onConfirm();
+        return;
+      }
+      state.settings.confirmKey = key;
+      clearTimeout(state.settings.confirmTimer);
+      state.settings.confirmTimer = setTimeout(() => {
+        if (state.settings.confirmKey === key) {
+          state.settings.confirmKey = null;
+          renderSettings();
+        }
+      }, 4000);
+      renderSettings();
+    }, { cls: cls + (armed ? " armed" : ""), disabled, busy });
+  }
+
+  function iconBtn(label, onClick, { disabled = false } = {}) {
+    return h("button", { type: "button", class: "set-icon-btn", "aria-label": label, title: label, html: CROSS, disabled, onclick: onClick });
+  }
+
+  function draftInput(key, attrs = {}) {
+    const input = h(attrs.multiline ? "textarea" : "input", {
+      class: "set-input" + (attrs.mono === false ? "" : " mono"),
+      "data-draft": key,
+      id: "set-" + key,
+      type: attrs.multiline ? null : attrs.type || "text",
+      placeholder: attrs.placeholder || "",
+      autocomplete: "off",
+      autocapitalize: "off",
+      spellcheck: "false",
+      rows: attrs.multiline ? 3 : null,
+      disabled: Boolean(attrs.disabled),
+    });
+    input.value = settingsDrafts[key] !== undefined ? settingsDrafts[key] : attrs.initial || "";
+    input.addEventListener("input", () => {
+      settingsDrafts[key] = input.value;
+    });
+    if (attrs.onEnter && !attrs.multiline) {
+      input.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          attrs.onEnter();
+        }
+      });
+    }
+    return input;
+  }
+
+  function takeDraft(key) {
+    const v = (settingsDrafts[key] || "").trim();
+    delete settingsDrafts[key];
+    return v;
+  }
+
+  function fieldLabel(forKey, text, key) {
+    return h("label", { class: "set-field-label", for: "set-" + forKey }, text, key ? h("span", { class: "set-key", text: key }) : null);
+  }
+
+  function pathListEditor(field, list, addPlaceholder, removeLabel) {
+    const rows = list.map((path) =>
+      h(
+        "div",
+        { class: "set-row set-list-row" },
+        h("span", { class: "set-mono-text", text: path }),
+        iconBtn(`${removeLabel} ${path}`, () => agyUpdate({ [field]: list.filter((x) => x !== path) }))
+      )
+    );
+    const add = () => {
+      const v = takeDraft(field);
+      if (!v) return;
+      if (!v.startsWith("/")) {
+        state.settings.notice = { ok: false, text: "Use an absolute path, starting with /" };
+        renderSettings();
+        return;
+      }
+      agyUpdate({ [field]: [...list, v] });
+    };
+    rows.push(
+      h(
+        "div",
+        { class: "set-row set-add-row" },
+        draftInput(field, { placeholder: addPlaceholder, onEnter: add }),
+        btn("Add", add)
+      )
+    );
+    if (!list.length) rows.unshift(h("div", { class: "set-row set-empty", text: "None yet." }));
+    return setGroup(rows);
+  }
+
+  function noticeBlock() {
+    const out = [];
+    const n = state.settings.notice;
+    if (n && !n.ok) {
+      out.push(
+        h(
+          "div",
+          { class: "set-notice error", role: "alert" },
+          h("span", { text: n.text }),
+          h("button", { type: "button", class: "text-btn", text: "Dismiss", onclick: () => { state.settings.notice = null; renderSettings(); } })
+        )
+      );
+    }
+    if (state.settings.addonChanged) {
+      out.push(
+        h(
+          "div",
+          { class: "set-notice" },
+          h("span", { text: "Add-on options saved. They apply after the add-on restarts." }),
+          btn("Restart add-on", () => settingsAction("addon_restart"), { busy: isBusy("addon_restart") })
+        )
+      );
+    } else if (state.settings.agyChanged) {
+      out.push(
+        h(
+          "div",
+          { class: "set-notice" },
+          h("span", { text: "Saved to settings.json. Restart agy to apply it to running chats." }),
+          btn("Restart agy", () => {
+            state.settings.agyChanged = false;
+            showToast("Restarting agy…");
+            sendWS({ type: "restart_acp" });
+            renderSettings();
+          })
+        )
+      );
+    }
+    return out;
+  }
+
+  // --- pages -------------------------------------------------------------
+
+  function renderSettings() {
+    const page = state.settings.page;
+    if (!page) return;
+    els.settingsTitle.textContent = SETTINGS_PAGES[page] || "Settings";
+    els.settingsBackLabel.textContent = page === "index" ? "Chat" : "Settings";
+    els.btnSettingsDone.classList.toggle("hidden", page !== "index");
+
+    const active = document.activeElement;
+    const focusKey = active && active.dataset ? active.dataset.draft : null;
+    const selStart = focusKey && active.selectionStart;
+    const scrollTop = els.settingsScroll.scrollTop;
+
+    const builders = {
+      index: renderSettingsIndex,
+      session: renderSettingsSession,
+      permissions: renderSettingsPermissions,
+      integrations: renderSettingsIntegrations,
+      account: renderSettingsAccount,
+    };
+    const body = h("div", { class: "set-page" }, noticeBlock(), (builders[page] || renderSettingsIndex)());
+    els.settingsBody.replaceChildren(body);
+    els.settingsScroll.scrollTop = scrollTop;
+
+    if (focusKey) {
+      const again = els.settingsBody.querySelector(`[data-draft="${CSS.escape(focusKey)}"]`);
+      if (again) {
+        again.focus();
+        try {
+          if (typeof selStart === "number") again.setSelectionRange(selStart, selStart);
+        } catch (_) {}
+      }
+    }
+  }
+
+  function loadingNote() {
+    return state.settings.data ? null : setNote("Loading settings from agy…");
+  }
+
+  function usageSummary() {
+    const u = state.settings.usage;
+    if (!u || !Array.isArray(u.groups)) return state.settings.usageLoading ? "Loading…" : "";
+    let lowest = null;
+    u.groups.forEach((g) =>
+      (g.buckets || []).forEach((b) => {
+        const f = Number(b.remaining_fraction);
+        if (!Number.isNaN(f) && (lowest === null || f < lowest)) lowest = f;
+      })
+    );
+    return lowest === null ? "" : `${Math.round(lowest * 100)}% left`;
+  }
+
+  function renderSettingsIndex() {
+    const d = sData();
+    const agy = d.agy || {};
+    const addon = d.addon || {};
+    const c = getSessionControls();
+    const pct = contextPercent();
+    const addonLocked = !addon.available;
+    const mcp = d.mcp || [];
+    const mcpOn = mcp.filter((m) => m.enabled).length;
+    const harness = d.harness || {};
+    const conv = d.conversations || {};
+
+    const status = h(
+      "div",
+      { class: "set-status" },
+      h("span", { class: "conn-dot " + (state.acpConnected ? "online" : "offline"), "aria-hidden": "true" }),
+      h("span", { class: "set-status-text", text: `agy ${d.version || state.agentVersion || ""} · ${state.acpConnected ? "connected" : "not connected"}` }),
+      btn("Restart agy", () => {
+        state.settings.agyChanged = false;
+        showToast("Restarting agy…");
+        sendWS({ type: "restart_acp" });
+      })
+    );
+
+    const modeOptions = ["default", "accept-edits", "auto", "plan"].concat(addon.allow_turbo_mode ? ["turbo"] : []);
+
+    return [
+      status,
+      loadingNote(),
+      setHeader("This chat", "session/set_config_option"),
+      setGroup(
+        linkRow("Model", c.activeModel ? c.activeModel.name : "—", "session"),
+        linkRow("Effort", c.activeThink ? c.activeThink.name : "—", "session"),
+        linkRow("Mode", c.isTurboActive ? "Turbo" : c.activeMode ? c.activeMode.name : "—", "session"),
+        contextRow(pct)
+      ),
+
+      setHeader("Agent defaults", "settings.json"),
+      setGroup(
+        linkRow("Default model", agy.model || "agy default", "session", "model"),
+        toggleRow("Fast responses", "runningLightSpeed", agy.runningLightSpeed === "fast", (on) =>
+          agyUpdate({ runningLightSpeed: on ? "fast" : "" })
+        ),
+        toggleRow("Access outside workspace", "allowNonWorkspaceAccess", Boolean(agy.allowNonWorkspaceAccess), (on) =>
+          agyUpdate({ allowNonWorkspaceAccess: on })
+        ),
+        linkRow("Working directory", addon.working_directory || state.workingDir || "/homeassistant", "permissions", "working_directory"),
+        linkRow("Extra directories", String((agy.additionalDirectories || []).length), "permissions", "additionalDirectories"),
+        linkRow("Trusted workspaces", String((agy.trustedWorkspaces || []).length), "permissions", "trustedWorkspaces")
+      ),
+
+      setHeader("Permissions", "permissions.allow"),
+      setGroup(
+        linkRow("Allow rules", `${(agy.permissionsAllow || []).length} rules`, "permissions"),
+        toggleRow("Offer Turbo in the Mode menu", "allow_turbo_mode", Boolean(addon.allow_turbo_mode), (on) => addonUpdate({ allow_turbo_mode: on }), { disabled: addonLocked }),
+        valueRow("Terminal sandbox", "Off · locked", "enableTerminalSandbox")
+      ),
+      setNote("Home Assistant OS blocks the nested namespaces the sandbox needs, so the add-on keeps it off."),
+
+      setHeader("Integrations"),
+      setGroup(
+        linkRow("MCP servers", mcp.length ? `${mcpOn} on · ${mcp.length - mcpOn} off` : "None", "integrations"),
+        linkRow("Plugins", `${(d.plugins || []).length} installed`, "integrations"),
+        linkRow("Skills", String((harness.skills || []).length), "integrations"),
+        linkRow("Hooks", String((harness.hooks || []).length), "integrations")
+      ),
+
+      setHeader("Home Assistant add-on", "options.json"),
+      setGroup(
+        h(
+          "div",
+          { class: "set-row" },
+          labelBlock("Mode for new chats", "execution_mode"),
+          h(
+            "select",
+            {
+              class: "set-select",
+              "aria-label": "Mode for new chats",
+              disabled: addonLocked,
+              onchange: (e) => addonUpdate({ execution_mode: e.target.value }),
+            },
+            modeOptions.map((m) =>
+              h("option", { value: m, selected: (addon.execution_mode || "default") === m, text: m })
+            )
+          )
+        ),
+        toggleRow("Safety and validation hooks", "enable_safety_hooks", addon.enable_safety_hooks !== false, (on) => addonUpdate({ enable_safety_hooks: on }), { disabled: addonLocked }),
+        toggleRow("Back up YAML before edits", "auto_backup_before_edit", addon.auto_backup_before_edit !== false, (on) => addonUpdate({ auto_backup_before_edit: on }), { disabled: addonLocked }),
+        toggleRow("Connect Home Assistant MCP", "enable_ha_mcp", addon.enable_ha_mcp !== false, (on) => addonUpdate({ enable_ha_mcp: on }), { disabled: addonLocked }),
+        toggleRow("Terminal tab", "enable_terminal_tab", addon.enable_terminal_tab !== false, (on) => addonUpdate({ enable_terminal_tab: on }), { disabled: addonLocked })
+      ),
+      setNote(
+        addonLocked
+          ? "Add-on options can only be changed when this runs as a Home Assistant add-on."
+          : "Add-on options take effect after the add-on restarts."
+      ),
+
+      setHeader("Account & system"),
+      setGroup(
+        linkRow("Google account", state.authRequired ? "Not signed in" : "Signed in", "account"),
+        linkRow("Gemini API key", addon.gemini_api_key_set ? "Set" : "Not set", "account", "gemini_api_key"),
+        linkRow("Usage", usageSummary(), "account"),
+        linkRow("CLI updates", addon.agy_auto_update === false ? "Manual" : "Automatic", "account", "agy_auto_update"),
+        linkRow("Remote control", (d.remote || {}).active ? "On" : "Off", "account"),
+        linkRow("Saved conversations", conv.count ? `${conv.count} · ${conv.size}` : "", "account"),
+        linkRow("Appearance", { system: "System", light: "Light", dark: "Dark" }[getThemePreference()], "account")
+      ),
+      h(
+        "div",
+        { class: "set-actions" },
+        btn("Open terminal", openTerminalView),
+        btn("Slash commands", () => renderHelpModal())
+      ),
+    ];
+  }
+
+  function contextRow(pct) {
+    return h(
+      "div",
+      { class: "set-row set-meter" },
+      h("div", { class: "set-meter-top" }, h("span", { text: "Context window" }), h("span", { class: "set-mono-text muted", text: pct === null ? "—" : pct + "%" })),
+      h("div", { class: "set-bar" }, h("div", { class: "set-bar-fill", style: `width:${pct || 0}%` }))
+    );
+  }
+
+  function renderSettingsSession() {
+    const c = getSessionControls();
+    const agy = sData().agy || {};
+    const models = (c.modelOpt && c.modelOpt.options) || [];
+    const efforts = (c.thinkOpt && c.thinkOpt.options) || [];
+    const modeRows = c.modeOptions.map((m) =>
+      radioRow(m.name, m.description || MODE_DESCRIPTIONS[m.value] || "", m.value, m.value === c.effectiveMode, () => setSessionMode(m.value))
+    );
+    if (!state.allowTurbo) {
+      modeRows.push(radioRow("Turbo", "Skips every permission prompt. Turn on “Offer Turbo” in Permissions first.", "turbo", false, null, { disabled: true }));
+    }
+    const pct = contextPercent();
+    const activeName = c.activeModel ? c.activeModel.name : "";
+    const activeEffort = c.activeThink ? c.activeThink.name : "";
+    const defaultLabel = activeName ? (activeEffort ? `${activeName} (${activeEffort})` : activeName) : "";
+    const isDefault = Boolean(agy.model && defaultLabel && agy.model.toLowerCase() === defaultLabel.toLowerCase());
+
+    return [
+      !state.acpConnected && !models.length ? setNote("These load once agy is connected.") : null,
+      setHeader("Model", "model"),
+      models.length
+        ? setGroup(models.map((m) => radioRow(m.name, "", m.value, m.value === c.modelOpt.currentValue, () => setSessionModel(m.value))))
+        : setGroup(h("div", { class: "set-row set-empty", text: "No models reported by agy yet." })),
+
+      setHeader("Effort", "thought_level"),
+      efforts.length
+        ? segmented("Effort", efforts.map((o) => ({ value: o.value, name: o.name })), c.thinkOpt.currentValue, setSessionEffort)
+        : setGroup(h("div", { class: "set-row set-empty", text: "This model has no effort levels." })),
+      setNote("Higher effort thinks longer and uses more quota."),
+
+      setHeader("Mode", "session/set_mode"),
+      setGroup(modeRows),
+
+      setHeader("Context"),
+      setGroup(contextRow(pct)),
+
+      h(
+        "div",
+        { class: "set-actions" },
+        btn(isDefault ? "Default for new chats" : "Use this model for new chats", () => agyUpdate({ model: defaultLabel }), {
+          disabled: !defaultLabel || isDefault,
+        }),
+        agy.model ? btn("Reset default", () => agyUpdate({ model: "" })) : null
+      ),
+      setNote(`Applies to new chats automatically (saved to settings.json). Current default: ${agy.model || "agy default"}.`),
+    ];
+  }
+
+  function renderSettingsPermissions() {
+    const d = sData();
+    const agy = d.agy || {};
+    const addon = d.addon || {};
+    const rules = agy.permissionsAllow || [];
+    const showAll = state.settings.showAllRules;
+    const shown = showAll ? rules : rules.slice(0, 12);
+
+    const ruleRows = shown.map((rule) => {
+      const type = (rule.match(/^([a-z_]+)\(/) || [])[1] || "";
+      return h(
+        "div",
+        { class: "set-row set-list-row" },
+        h("span", { class: "set-rule-type", text: type.replace("_file", "").replace("command", "cmd").replace("read_url", "url") }),
+        h("span", { class: "set-mono-text", text: rule }),
+        iconBtn(`Remove rule ${rule}`, () => agyUpdate({ permissionsAllow: rules.filter((r) => r !== rule) }))
+      );
+    });
+    if (!rules.length) ruleRows.push(h("div", { class: "set-row set-empty", text: "No allow rules. agy asks before every tool call." }));
+    if (rules.length > 12) {
+      ruleRows.push(
+        h("button", {
+          type: "button",
+          class: "set-row set-more",
+          text: showAll ? "Show fewer" : `Show ${rules.length - 12} more`,
+          onclick: () => {
+            state.settings.showAllRules = !showAll;
+            renderSettings();
+          },
+        })
+      );
+    }
+
+    const addRule = () => {
+      const pattern = takeDraft("rule-pattern");
+      const type = settingsDrafts["rule-type"] || "command";
+      if (!pattern) return;
+      agyUpdate({ permissionsAllow: [...rules, `${type}(${pattern})`] });
+    };
+    const typeSelect = h(
+      "select",
+      {
+        class: "set-select mono",
+        "aria-label": "Rule type",
+        onchange: (e) => {
+          settingsDrafts["rule-type"] = e.target.value;
+        },
+      },
+      RULE_TYPES.map((t) => h("option", { value: t, selected: (settingsDrafts["rule-type"] || "command") === t, text: t }))
+    );
+
+    const saveWorkdir = () => {
+      const v = takeDraft("workdir");
+      if (v) addonUpdate({ working_directory: v });
+    };
+
+    const togglePreset = (preset, enable) => {
+      if (enable) {
+        const next = Array.from(new Set([...rules, ...preset.rules]));
+        agyUpdate({ permissionsAllow: next });
+        return;
+      }
+      const removeSet = new Set(preset.rules);
+      agyUpdate({ permissionsAllow: rules.filter((r) => !removeSet.has(r)) });
+    };
+
+    const presetRows = PERMISSION_PRESETS.map((preset) => {
+      const isOn = preset.rules.every((r) => rules.includes(r));
+      return toggleRow(preset.label, null, isOn, (on) => togglePreset(preset, on), { desc: preset.desc });
+    });
+
+    return [
+      loadingNote(),
+      setHeader("Quick presets", "default off"),
+      setGroup(presetRows),
+      setNote("Toggle any preset to add or remove its rules in permissions.allow below."),
+
+      setHeader("Allow rules", "permissions.allow"),
+      setGroup(ruleRows),
+      h(
+        "div",
+        { class: "set-form" },
+        fieldLabel("rule-pattern", "Add a rule"),
+        h("div", { class: "set-inline" }, typeSelect, draftInput("rule-pattern", { placeholder: "ha core check", onEnter: addRule })),
+        btn("Add rule", addRule)
+      ),
+      setNote("Rules let agy run matching tools without asking. Use * as a wildcard."),
+
+      setHeader("Workspace"),
+      setGroup(
+        h(
+          "div",
+          { class: "set-row set-field" },
+          fieldLabel("workdir", "Working directory", "working_directory"),
+          h(
+            "div",
+            { class: "set-inline" },
+            draftInput("workdir", { initial: addon.working_directory || state.workingDir || "/homeassistant", disabled: !addon.available, onEnter: saveWorkdir }),
+            btn("Save", saveWorkdir, { disabled: !addon.available })
+          )
+        ),
+        toggleRow("Access outside workspace", "allowNonWorkspaceAccess", Boolean(agy.allowNonWorkspaceAccess), (on) => agyUpdate({ allowNonWorkspaceAccess: on }))
+      ),
+
+      setHeader("Extra directories", "additionalDirectories"),
+      pathListEditor("additionalDirectories", agy.additionalDirectories || [], "/share", "Remove"),
+
+      setHeader("Trusted workspaces", "trustedWorkspaces"),
+      pathListEditor("trustedWorkspaces", agy.trustedWorkspaces || [], "/homeassistant", "Untrust"),
+
+      setHeader("Safety"),
+      setGroup(
+        toggleRow("Offer Turbo in the Mode menu", "allow_turbo_mode", Boolean(addon.allow_turbo_mode), (on) => addonUpdate({ allow_turbo_mode: on }), { disabled: !addon.available }),
+        valueRow("Terminal sandbox", "Off · locked", "enableTerminalSandbox")
+      ),
+      setNote("Turbo runs agy with --dangerously-skip-permissions: edits, commands and MCP calls all run without a prompt."),
+    ];
+  }
+
+  function renderSettingsIntegrations() {
+    const d = sData();
+    const errors = d.errors || {};
+    const harness = d.harness || {};
+    const mcp = d.mcp || [];
+    const plugins = d.plugins || [];
+
+    const mcpRows = mcp.map((s) =>
+      h(
+        "div",
+        { class: "set-row" },
+        labelBlock(s.name, null, [s.type, s.target].filter(Boolean).join(" · ")),
+        switchEl(s.enabled, `Enable ${s.name}`, (on) => settingsAction(on ? "mcp_enable" : "mcp_disable", { name: s.name }), isBusy("mcp_enable", s.name) || isBusy("mcp_disable", s.name)),
+        confirmBtn("mcp-rm:" + s.name, "Remove", () => settingsAction("mcp_remove", { name: s.name }), { cls: "danger compact", busy: isBusy("mcp_remove", s.name) })
+      )
+    );
+    if (!mcp.length) mcpRows.push(h("div", { class: "set-row set-empty", text: errors.mcp ? "Could not list MCP servers." : "No MCP servers configured." }));
+
+    const addServer = () => {
+      const name = takeDraft("mcp-name");
+      const target = takeDraft("mcp-target");
+      const headers = takeDraft("mcp-headers").split("\n").map((x) => x.trim()).filter(Boolean);
+      const env = takeDraft("mcp-env").split("\n").map((x) => x.trim()).filter(Boolean);
+      if (!name || !target) {
+        state.settings.notice = { ok: false, text: "Enter a name and a command or URL." };
+        renderSettings();
+        return;
+      }
+      settingsAction("mcp_add", { name, target, headers, env });
+    };
+
+    const pluginRows = plugins.map((p) =>
+      h(
+        "div",
+        { class: "set-row" },
+        labelBlock(p.name, null, [p.version && "v" + p.version, p.source, p.description].filter(Boolean).join(" · ")),
+        switchEl(p.enabled, `Enable ${p.name}`, (on) => settingsAction(on ? "plugin_enable" : "plugin_disable", { name: p.name })),
+        confirmBtn("plugin-rm:" + p.name, "Uninstall", () => settingsAction("plugin_uninstall", { name: p.name }), { cls: "danger compact", busy: isBusy("plugin_uninstall", p.name) })
+      )
+    );
+    if (!plugins.length) pluginRows.push(h("div", { class: "set-row set-empty", text: errors.plugins ? "Could not list plugins." : "No plugins installed." }));
+    const installPlugin = () => {
+      const path = takeDraft("plugin-path");
+      if (path) settingsAction("plugin_install", { path });
+    };
+
+    const skills = harness.skills || [];
+    const hooks = harness.hooks || [];
+
+    return [
+      loadingNote(),
+      setHeader("MCP servers", "agy mcp"),
+      setGroup(mcpRows),
+      errors.mcp ? setNote(errors.mcp, "error") : null,
+      h(
+        "div",
+        { class: "set-form" },
+        fieldLabel("mcp-name", "Add a server"),
+        draftInput("mcp-name", { placeholder: "Name, e.g. github" }),
+        draftInput("mcp-target", { placeholder: "Command, or https:// URL" }),
+        fieldLabel("mcp-headers", "Headers, one per line (optional)"),
+        draftInput("mcp-headers", { multiline: true, placeholder: "Authorization: Bearer …" }),
+        fieldLabel("mcp-env", "Environment, one KEY=value per line (optional)"),
+        draftInput("mcp-env", { multiline: true, placeholder: "GITHUB_TOKEN=…" }),
+        btn("Add server", addServer, { busy: isBusy("mcp_add") })
+      ),
+      setNote("The home-assistant server is added at start-up while “Connect Home Assistant MCP” is on."),
+
+      setHeader("Plugins", "agy plugin"),
+      setGroup(pluginRows),
+      errors.plugins ? setNote(errors.plugins, "error") : null,
+      h(
+        "div",
+        { class: "set-form" },
+        fieldLabel("plugin-path", "Install from a folder"),
+        h("div", { class: "set-inline" }, draftInput("plugin-path", { placeholder: "/share/agy-plugins/my-plugin", onEnter: installPlugin }), btn("Install", installPlugin, { busy: isBusy("plugin_install") }))
+      ),
+
+      setHeader("Skills", "~/.gemini/config/skills"),
+      setGroup(
+        skills.length
+          ? skills.map((s) => h("div", { class: "set-row" }, labelBlock(s.name, null, s.description)))
+          : h("div", { class: "set-row set-empty", text: "No skills installed." })
+      ),
+      (harness.rules || []).length ? setNote("Rules: " + harness.rules.join(", ")) : null,
+
+      setHeader("Hooks", "hooks.json"),
+      setGroup(
+        hooks.length
+          ? hooks.map((hk) =>
+              h(
+                "div",
+                { class: "set-row" },
+                labelBlock(hk.name, (hk.events || []).map((e) => e.event + (e.matcher ? " · " + e.matcher.split("|")[0] : "")).join(", "))
+              )
+            )
+          : h("div", { class: "set-row set-empty", text: "No hooks. Turn on “Safety and validation hooks” to add the Home Assistant ones." })
+      ),
+      setNote("Hooks follow the “Safety and validation hooks” add-on option."),
+    ];
+  }
+
+  function renderSettingsAccount() {
+    const d = sData();
+    const addon = d.addon || {};
+    const agy = d.agy || {};
+    const remote = d.remote || {};
+    const conv = d.conversations || {};
+    const errors = d.errors || {};
+    const usage = state.settings.usage;
+
+    const usageRows = [];
+    if (usage && Array.isArray(usage.groups) && usage.groups.length) {
+      usage.groups.forEach((g) =>
+        (g.buckets || []).forEach((b) => {
+          const left = Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction ?? 0) * 100)));
+          const label = `${g.name || "Models"} · ${(b.name || b.window || "Limit").replace(/ Limit Remaining$/, "")}`;
+          usageRows.push(
+            h(
+              "div",
+              { class: "set-row set-meter" },
+              h("div", { class: "set-meter-top" }, h("span", { text: label }), h("span", { class: "set-mono-text muted", text: `${left}% left` })),
+              h("div", { class: "set-bar" }, h("div", { class: "set-bar-fill" + (left <= 20 ? " low" : ""), style: `width:${left}%` })),
+              b.reset_time ? h("span", { class: "set-desc", text: `Resets ${formatResetTime(b.reset_time)}` }) : null
+            )
+          );
+        })
+      );
+    } else {
+      usageRows.push(
+        h("div", { class: "set-row set-empty", text: state.settings.usageLoading ? "Loading usage…" : usage && usage.text ? usage.text : "Usage not loaded." })
+      );
+    }
+
+    const saveKey = () => {
+      const v = takeDraft("api-key");
+      if (v) addonUpdate({ gemini_api_key: v });
+    };
+    const ageDraft = settingsDrafts["conv-age"] || "30d";
+    const scheme = agy.colorScheme || "dark";
+    const schemes = Array.from(new Set(["dark", "light", scheme]));
+
+    return [
+      loadingNote(),
+      setHeader("Account"),
+      setGroup(
+        h(
+          "div",
+          { class: "set-row" },
+          labelBlock("Google account", null, state.authRequired ? "Not signed in" : "Signed in"),
+          state.authRequired
+            ? btn("Sign in with Google", startGoogleLogin, { cls: "primary" })
+            : confirmBtn("logout", "Sign out", () => settingsAction("logout"), { cls: "compact", busy: isBusy("logout") })
+        ),
+        h(
+          "div",
+          { class: "set-row set-field" },
+          fieldLabel("api-key", "Gemini API key", "gemini_api_key"),
+          h(
+            "div",
+            { class: "set-inline" },
+            draftInput("api-key", { type: "password", placeholder: addon.gemini_api_key_set ? "Set · enter a new key to replace" : "Not set", disabled: !addon.available, onEnter: saveKey }),
+            btn("Save", saveKey, { disabled: !addon.available }),
+            addon.gemini_api_key_set ? confirmBtn("clear-key", "Clear", () => addonUpdate({ gemini_api_key: "" }), { cls: "compact", disabled: !addon.available }) : null
+          )
+        )
+      ),
+      setNote("Leave the key empty to use your Google sign-in."),
+
+      h("div", { class: "set-h" }, h("h2", { text: "Usage" }), h("button", { type: "button", class: "text-btn", text: "Refresh", onclick: () => { requestSettingsUsage(); renderSettings(); } })),
+      setGroup(usageRows),
+
+      setHeader("Antigravity CLI", "agy update"),
+      setGroup(
+        h("div", { class: "set-row" }, labelBlock("Version", null, d.version ? d.version : errors.version || "Unknown"), btn("Update now", () => settingsAction("cli_update"), { busy: isBusy("cli_update") })),
+        toggleRow("Update on add-on start", "agy_auto_update", addon.agy_auto_update !== false, (on) => addonUpdate({ agy_auto_update: on }), { disabled: !addon.available }),
+        h("button", { type: "button", class: "set-row set-link", onclick: () => runLocalSlashCommand("changelog") }, labelBlock("Release notes"), h("span", { class: "set-chevron", html: CHEVRON }))
+      ),
+
+      setHeader("Remote control", "agy remote-control"),
+      setGroup(
+        h(
+          "div",
+          { class: "set-row" },
+          labelBlock(
+            "Status",
+            null,
+            remote.active
+              ? `On${remote.instance ? " · " + remote.instance : ""}. Reach this agy from Antigravity on the web or your phone.`
+              : errors.remote || "Off. Start it to reach this agy from Antigravity on the web or your phone."
+          ),
+          remote.active
+            ? btn("Stop", () => settingsAction("remote_stop"), { busy: isBusy("remote_stop") })
+            : btn("Start", () => settingsAction("remote_start"), { busy: isBusy("remote_start") })
+        )
+      ),
+
+      setHeader("Saved conversations", "agy conversations"),
+      setGroup(
+        valueRow("Stored", conv.count ? `${conv.count} · ${conv.size}` : "None"),
+        h("div", { class: "set-row" }, labelBlock("Compact idle", null, "Shrinks old ones; originals kept as backups."), btn("Compact", () => settingsAction("conversations_compact"), { busy: isBusy("conversations_compact") })),
+        h(
+          "div",
+          { class: "set-row" },
+          labelBlock("Delete older than"),
+          h(
+            "select",
+            {
+              class: "set-select",
+              "aria-label": "Delete conversations older than",
+              onchange: (e) => {
+                settingsDrafts["conv-age"] = e.target.value;
+              },
+            },
+            [["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"], ["180d", "180 days"]].map(([v, t]) => h("option", { value: v, selected: v === ageDraft, text: t }))
+          ),
+          confirmBtn("conv-clean", "Delete", () => settingsAction("conversations_clean", { olderThan: settingsDrafts["conv-age"] || "30d" }), { cls: "danger compact", busy: isBusy("conversations_clean") })
+        )
+      ),
+
+      setHeader("Appearance"),
+      segmented(
+        "Appearance",
+        [
+          { value: "system", name: "System" },
+          { value: "light", name: "Light" },
+          { value: "dark", name: "Dark" },
+        ],
+        getThemePreference(),
+        (v) => {
+          setThemePreference(v);
+          renderSettings();
+        }
+      ),
+      setGroup(
+        h(
+          "div",
+          { class: "set-row" },
+          labelBlock("Terminal colour scheme", "colorScheme"),
+          h(
+            "select",
+            { class: "set-select", "aria-label": "Terminal colour scheme", onchange: (e) => agyUpdate({ colorScheme: e.target.value }) },
+            schemes.map((s) => h("option", { value: s, selected: s === scheme, text: s }))
+          )
+        )
+      ),
+
+      h(
+        "div",
+        { class: "set-actions" },
+        btn("Restart agy", () => {
+          showToast("Restarting agy…");
+          sendWS({ type: "restart_acp" });
+        }, { cls: "danger" }),
+        addon.available ? confirmBtn("addon-restart", "Restart add-on", () => settingsAction("addon_restart"), { busy: isBusy("addon_restart") }) : null
+      ),
+      setNote("Restarting agy stops the running turn and reloads settings.json."),
+    ];
+  }
+
+  els.btnOpenSettings.addEventListener("click", () => openSettings("index"));
+  els.btnSettingsBack.addEventListener("click", settingsGoBack);
+  els.btnSettingsDone.addEventListener("click", () => closeSettingsView());
 
   // Boot
   initSafeArea();

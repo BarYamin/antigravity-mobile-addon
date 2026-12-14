@@ -47,65 +47,18 @@
         </div>
       </div>
 
-      <!-- Collapsible Session Controls: Model, Thinking, Mode, Context -->
-      <details id="drawer-controls-panel" class="drawer-collapse">
-        <summary class="drawer-collapse-summary">
-          <span>Session Controls</span>
-          <span class="drawer-collapse-right">
-            <span id="controls-summary-meta" class="drawer-collapse-meta"></span>
-            <span class="drawer-collapse-chevron">▸</span>
-          </span>
-        </summary>
-        <div class="drawer-section drawer-controls">
-          <div class="control-group">
-            <label for="select-model">Model</label>
-            <select id="select-model" class="native-select"></select>
-          </div>
-          <div class="control-row">
-            <div class="control-group">
-              <label for="select-thinking">Thinking</label>
-              <select id="select-thinking" class="native-select"></select>
-            </div>
-            <div class="control-group">
-              <label for="select-mode">Mode</label>
-              <select id="select-mode" class="native-select"></select>
-            </div>
-          </div>
-          <div class="usage-box">
-            <div class="usage-meta">
-              <span>Context window</span>
-              <span id="usage-label">0%</span>
-            </div>
-            <div class="usage-bar">
-              <div id="usage-fill" class="usage-fill" style="width: 0%"></div>
-            </div>
-          </div>
-        </div>
-      </details>
-
-      <!-- Collapsible Utilities: Sign In, Terminal, Theme, Restart -->
-      <details id="drawer-tools-panel" class="drawer-collapse">
-        <summary class="drawer-collapse-summary">
-          <span>Tools &amp; Settings</span>
-          <span class="drawer-collapse-right">
-            <span class="drawer-collapse-chevron">▸</span>
-          </span>
-        </summary>
-        <div class="drawer-footer">
-          <button id="btn-open-login" class="secondary-btn" title="Sign in with Google">
-            <span>Sign In</span>
-          </button>
-          <button id="btn-open-terminal" class="secondary-btn">
-            <span>Terminal</span>
-          </button>
-          <button id="btn-theme" class="secondary-btn" title="Toggle light/dark theme">
-            <span id="theme-label">Theme</span>
-          </button>
-          <button id="btn-reconnect" class="secondary-btn" title="Restart Antigravity ACP">
-            <span>Restart</span>
-          </button>
-        </div>
-      </details>
+      <!-- Settings & Terminal -->
+      <nav class="drawer-footer" aria-label="App">
+        <button id="btn-open-settings" class="drawer-footer-row" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+          <span class="drawer-footer-label">Settings</span>
+          <span id="settings-row-meta" class="drawer-footer-meta"></span>
+        </button>
+        <button id="btn-open-terminal" class="drawer-footer-row" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8l4 4-4 4M12 17h7"/></svg>
+          <span class="drawer-footer-label">Terminal</span>
+        </button>
+      </nav>
     </aside>
 
     <!-- Main Chat Workspace -->
@@ -207,6 +160,21 @@
         </div>
       </footer>
     </main>
+
+    <!-- Settings View (every agy, session and add-on option) -->
+    <section id="settings-view" class="settings-view hidden" aria-labelledby="settings-title">
+      <header class="settings-topbar">
+        <button id="btn-settings-back" class="back-btn" type="button">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M15 6l-6 6 6 6"/></svg>
+          <span id="settings-back-label">Chat</span>
+        </button>
+        <h1 id="settings-title" class="settings-title">Settings</h1>
+        <button id="btn-settings-done" class="text-btn settings-done" type="button">Done</button>
+      </header>
+      <div id="settings-scroll" class="settings-scroll">
+        <div id="settings-body" class="settings-body"></div>
+      </div>
+    </section>
 
     <!-- Toggleable Terminal Fallback View (for OAuth Login & Raw Shell) -->
     <section id="terminal-view" class="terminal-view hidden" aria-label="Terminal Fallback">

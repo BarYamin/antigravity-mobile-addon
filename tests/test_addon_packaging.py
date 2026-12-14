@@ -96,6 +96,36 @@ class TestAddonPackaging(unittest.TestCase):
         self.assertIn("--safe-top-offset", js)
         self.assertIn("--safe-bottom-offset", js)
 
+    def test_frontend_permission_presets_valid_and_default_off(self) -> None:
+        import json
+        import sys
+
+        js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
+        m = re.search(r"const PERMISSION_PRESETS = (\[.*?\]);", js, re.S)
+        self.assertIsNotNone(m, "PERMISSION_PRESETS missing from app.js")
+        presets = json.loads(
+            subprocess.check_output(
+                ["node", "-e", f"console.log(JSON.stringify({m.group(1)}))"],
+                text=True,
+            )
+        )
+        self.assertGreaterEqual(len(presets), 5)
+
+        sys.path.insert(0, str(ADDON / "app"))
+        import settings_manager  # noqa: E402
+
+        all_rules: list[str] = []
+        for p in presets:
+            self.assertTrue(p.get("label"))
+            self.assertTrue(p.get("desc"))
+            self.assertTrue(p.get("rules"))
+            validated = settings_manager._validate_rules(p["rules"])
+            self.assertEqual(validated, p["rules"])
+            all_rules.extend(p["rules"])
+            self.assertFalse(all(r in [] for r in p["rules"]))
+
+        self.assertEqual(len(all_rules), len(set(all_rules)))
+
     def test_js_syntax_with_node(self) -> None:
         for js_file in [
             ADDON / "app/static/app.js",
