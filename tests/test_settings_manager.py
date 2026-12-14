@@ -233,6 +233,14 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
                     await mgr.run_action(action, args)
         self.assertEqual(self.runner.calls, [])
 
+    async def test_mcp_add_gates_stdio_when_terminal_tab_disabled(self) -> None:
+        self.options.write_text(json.dumps({"enable_terminal_tab": False}))
+        mgr = self.make()
+        with self.assertRaises(SettingsError):
+            await mgr.run_action("mcp_add", {"name": "gh", "target": "npx -y @github/mcp-server"})
+        await mgr.run_action("mcp_add", {"name": "api", "target": "https://example.com/mcp"})
+        self.assertEqual(self.runner.calls, [["agy", "mcp", "add", "api", "https://example.com/mcp"]])
+
     async def test_failed_cli_call_raises_with_redacted_message(self) -> None:
         self.runner.replies = {("mcp", "remove"): (1, "", "Authorization: Bearer abc123 rejected")}
         with self.assertRaises(SettingsError) as ctx:

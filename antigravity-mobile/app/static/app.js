@@ -2700,7 +2700,7 @@
     {
       id: "shell_read",
       label: "Read-only shell inspection",
-      desc: "List files, search YAML, and lint syntax (ls, rg, grep, yamllint).",
+      desc: "List files, search YAML, and lint syntax (ls, cat, head, tail, grep, rg, yamllint).",
       rules: [
         "command(ls)",
         "command(cat)",
@@ -2708,8 +2708,6 @@
         "command(tail)",
         "command(grep)",
         "command(rg)",
-        "command(find)",
-        "command(awk)",
         "command(yamllint)",
       ],
     },
@@ -3442,6 +3440,7 @@
       if (path) settingsAction("plugin_install", { path });
     };
 
+    const addon = d.addon || {};
     const skills = harness.skills || [];
     const hooks = harness.hooks || [];
 
@@ -3455,7 +3454,7 @@
         { class: "set-form" },
         fieldLabel("mcp-name", "Add a server"),
         draftInput("mcp-name", { placeholder: "Name, e.g. github" }),
-        draftInput("mcp-target", { placeholder: "Command, or https:// URL" }),
+        draftInput("mcp-target", { placeholder: addon.enable_terminal_tab === false ? "https:// or http:// URL" : "Command, or https:// URL" }),
         fieldLabel("mcp-headers", "Headers, one per line (optional)"),
         draftInput("mcp-headers", { multiline: true, placeholder: "Authorization: Bearer …" }),
         fieldLabel("mcp-env", "Environment, one KEY=value per line (optional)"),

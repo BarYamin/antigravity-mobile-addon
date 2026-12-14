@@ -544,6 +544,11 @@ class SettingsManager:
                 if target.startswith(("http://", "https://")):
                     cli += [name, target]
                 else:
+                    if self._read_options_raw().get("enable_terminal_tab") is False:
+                        raise SettingsError(
+                            "Local stdio MCP servers require enable_terminal_tab to be enabled in "
+                            "Home Assistant: Settings → Apps → Antigravity Mobile → Configuration"
+                        )
                     try:
                         parts = shlex.split(target)
                     except ValueError as exc:
