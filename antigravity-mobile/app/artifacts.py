@@ -26,6 +26,8 @@ ARTIFACT_TEXT_EXTS: set[str] = {
 }
 
 MAX_ARTIFACT_TEXT_BYTES = 256 * 1024
+MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024
+_USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 
 
 def brain_dir_for_session(session_id: str, env: dict[str, str] | None = None) -> Path:
@@ -171,3 +173,109 @@ def resolve_artifact_image(
     if not mime:
         raise ValueError("Only raster image artifacts can be served inline")
     return target.resolve(), mime
+
+
+def _norm_msg_prefix(text: str, limit: int = 80) -> str:
+    return " ".join(text.split())[:limit]
+
+
+def load_transcript_timestamps(
+    session_id: str,
+    env: dict[str, str] | None = None,
+) -> list[tuple[str, str, str]]:
+    """Read (role, created_at, text_prefix) entries from agy's transcript.jsonl."""
+    try:
+        brain_dir = brain_dir_for_session(session_id, env=env)
+    except ValueError:
+        return []
+    transcript = brain_dir / ".system_generated" / "logs" / "transcript.jsonl"
+    if not transcript.is_file() or transcript.is_symlink():
+        return []
+    try:
+        resolved_brain = brain_dir.resolve()
+        resolved_transcript = transcript.resolve()
+        if not resolved_transcript.is_relative_to(resolved_brain):
+            return []
+    except OSError:
+        return []
+
+    entries: list[tuple[str, str, str]] = []
+    bytes_read = 0
+    try:
+        with resolved_transcript.open("r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                bytes_read += len(line.encode("utf-8", errors="ignore"))
+                if bytes_read > MAX_TRANSCRIPT_BYTES:
+                    break
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    obj = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(obj, dict):
+                    continue
+                ts = obj.get("created_at")
+                if not isinstance(ts, str) or not ts.strip():
+                    continue
+                entry_type = obj.get("type")
+                content = obj.get("content")
+                if not isinstance(content, str) or not content.strip():
+                    continue
+                if entry_type == "USER_INPUT":
+                    m = _USER_REQUEST_RE.search(content)
+                    raw_text = m.group(1) if m else content
+                    entries.append(("user", ts.strip(), _norm_msg_prefix(raw_text)))
+                elif entry_type == "PLANNER_RESPONSE":
+                    entries.append(("assistant", ts.strip(), _norm_msg_prefix(content)))
+    except OSError:
+        return []
+    return entries
+
+
+def backfill_timeline_timestamps(
+    session_id: str,
+    timeline: list[dict[str, Any]],
+    env: dict[str, str] | None = None,
+) -> int:
+    """Attach historical created_at timestamps to user/assistant timeline items."""
+    if not timeline:
+        return 0
+    entries = load_transcript_timestamps(session_id, env=env)
+    if not entries:
+        return 0
+
+    matched = 0
+    cursor = 0
+    n_entries = len(entries)
+    for item in timeline:
+        role = item.get("type")
+        if role not in ("user", "assistant") or item.get("timestamp"):
+            continue
+        item_key = _norm_msg_prefix(str(item.get("text") or ""))
+        cmp_len = min(len(item_key), 32)
+        window_end = min(n_entries, cursor + 40)
+
+        found_idx: int | None = None
+        if cmp_len > 0:
+            for j in range(cursor, window_end):
+                e_role, _, e_key = entries[j]
+                if e_role != role:
+                    continue
+                e_cmp = min(len(e_key), cmp_len)
+                if e_cmp > 0 and item_key[:e_cmp] == e_key[:e_cmp]:
+                    found_idx = j
+                    break
+        else:
+            # Image-only user message with no text: only match immediate same-role entry
+            for j in range(cursor, min(n_entries, cursor + 3)):
+                if entries[j][0] == role:
+                    found_idx = j
+                    break
+
+        if found_idx is not None:
+            item["timestamp"] = entries[found_idx][1]
+            cursor = found_idx + 1
+            matched += 1
+    return matched

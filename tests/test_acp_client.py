@@ -1247,6 +1247,105 @@ for raw in sys.stdin:
             client._save_session_meta()
             self.assertEqual(stat.S_IMODE(meta_file.stat().st_mode), 0o600)
 
+    async def test_message_timestamps_live_and_transcript_backfill(self) -> None:
+        import os
+        import tempfile
+        import artifacts as artifacts_mod
+
+        events: list[dict] = []
+        perm_ready = asyncio.Event()
+        turn_done = asyncio.Event()
+
+        async def on_event(ev: dict) -> None:
+            events.append(ev)
+            if ev.get("type") == "permission_request":
+                perm_ready.set()
+            elif ev.get("type") == "turn_end":
+                turn_done.set()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_home = Path(tmp)
+            env = {**os.environ, "HOME": str(fake_home)}
+
+            # 1. Live turn: user + assistant text bubbles get ISO UTC timestamps;
+            #    thought, tool_call, and plan items do NOT.
+            client = ACPClient(
+                command=[sys.executable, "-u", "-c", FAKE_ACP_SERVER],
+                cwd="/tmp",
+                env=env,
+            )
+            unsub = client.subscribe(on_event)
+            try:
+                await client.start()
+                await client.new_session()
+                events.clear()
+                await client.send_prompt("Hello timestamp test")
+                await asyncio.wait_for(perm_ready.wait(), timeout=5.0)
+                perm_ev = next(e for e in events if e.get("type") == "permission_request")
+                await client.respond_permission(
+                    perm_ev["permission"]["requestId"],
+                    option_id="allow_once",
+                )
+                await asyncio.wait_for(turn_done.wait(), timeout=5.0)
+
+                user_items = [it for it in client.timeline if it.get("type") == "user"]
+                asst_items = [it for it in client.timeline if it.get("type") == "assistant"]
+                non_text_items = [
+                    it for it in client.timeline if it.get("type") in ("thought", "tool_call", "plan")
+                ]
+                self.assertTrue(user_items)
+                self.assertTrue(asst_items)
+                self.assertTrue(non_text_items)
+                for it in user_items + asst_items:
+                    self.assertRegex(str(it.get("timestamp") or ""), r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+                for it in non_text_items:
+                    self.assertNotIn("timestamp", it)
+
+                turn_starts = [e for e in events if e.get("type") == "turn_start"]
+                asst_chunks = [e for e in events if e.get("type") == "assistant_chunk"]
+                self.assertTrue(turn_starts and turn_starts[0]["userItem"].get("timestamp"))
+                self.assertTrue(asst_chunks and asst_chunks[0].get("timestamp"))
+            finally:
+                unsub()
+                await client.stop()
+
+            # 2. Historical transcript.jsonl backfill (unwrapping <USER_REQUEST> tags)
+            sid = "sess-hist-ts"
+            logs_dir = fake_home / ".gemini" / "antigravity-cli" / "brain" / sid / ".system_generated" / "logs"
+            logs_dir.mkdir(parents=True)
+            transcript_lines = [
+                json.dumps({
+                    "type": "USER_INPUT",
+                    "created_at": "2026-12-12T07:26:04Z",
+                    "content": "<USER_REQUEST>\nTurn on living room lamp\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>",
+                }),
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-12T07:26:06Z",
+                    "thinking": "no text content, only tool call",
+                    "tool_calls": [{"name": "run_command"}],
+                }),
+                json.dumps({
+                    "type": "PLANNER_RESPONSE",
+                    "created_at": "2026-12-12T07:26:12Z",
+                    "content": "Done! Living room lamp is now on.",
+                }),
+            ]
+            (logs_dir / "transcript.jsonl").write_text("\n".join(transcript_lines) + "\n", encoding="utf-8")
+
+            timeline = [
+                {"type": "user", "text": "Turn on living room lamp"},
+                {"type": "thought", "text": "checking entity"},
+                {"type": "tool_call", "toolCallId": "tc1", "name": "run_command"},
+                {"type": "assistant", "text": "Done! Living room lamp is now on."},
+            ]
+            matched = artifacts_mod.backfill_timeline_timestamps(sid, timeline, env=env)
+            self.assertEqual(matched, 2)
+            self.assertEqual(timeline[0].get("timestamp"), "2026-12-12T07:26:04Z")
+            self.assertNotIn("timestamp", timeline[1])
+            self.assertNotIn("timestamp", timeline[2])
+            self.assertEqual(timeline[3].get("timestamp"), "2026-12-12T07:26:12Z")
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

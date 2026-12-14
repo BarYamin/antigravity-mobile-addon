@@ -640,12 +640,12 @@
         scrollToBottom();
         break;
       case "assistant_chunk":
-        appendTimelineText("assistant", msg.text || "");
+        appendTimelineText("assistant", msg.text || "", msg.timestamp);
         renderTimeline();
         scrollToBottom();
         break;
       case "user_chunk":
-        appendTimelineText("user", msg.text || "");
+        appendTimelineText("user", msg.text || "", msg.timestamp);
         renderTimeline();
         break;
       case "tool_call":
@@ -855,13 +855,20 @@
     els.agentVersion.textContent = state.agentVersion ? `agy ${state.agentVersion} · Home Assistant` : "Home Assistant";
   }
 
-  function appendTimelineText(role, text) {
+  function appendTimelineText(role, text, timestamp) {
     if (!text) return;
     const last = state.timeline[state.timeline.length - 1];
     if (last && last.type === role) {
       last.text += text;
+      if (timestamp && (role === "user" || role === "assistant") && !last.timestamp) {
+        last.timestamp = timestamp;
+      }
     } else {
-      state.timeline.push({ type: role, text });
+      const item = { type: role, text };
+      if (timestamp && (role === "user" || role === "assistant")) {
+        item.timestamp = timestamp;
+      }
+      state.timeline.push(item);
     }
   }
 
@@ -1265,6 +1272,36 @@
   els.btnNewChat.addEventListener("click", startNewChat);
   els.btnTopNew.addEventListener("click", startNewChat);
 
+  function formatMessageTimestamp(iso) {
+    if (!iso) return null;
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return null;
+    const now = new Date();
+    const sameYear = d.getFullYear() === now.getFullYear();
+    const sameDay = sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+    const timeStr = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    let label = timeStr;
+    if (!sameDay) {
+      const dateStr = d.toLocaleDateString(
+        [],
+        sameYear ? { month: "short", day: "numeric" } : { year: "numeric", month: "short", day: "numeric" }
+      );
+      label = `${dateStr}, ${timeStr}`;
+    }
+    return { label, full: d.toLocaleString() };
+  }
+
+  function createMessageTimeEl(iso) {
+    const formatted = formatMessageTimestamp(iso);
+    if (!formatted) return null;
+    const timeEl = document.createElement("time");
+    timeEl.className = "msg-time";
+    timeEl.setAttribute("datetime", String(iso));
+    timeEl.title = formatted.full;
+    timeEl.textContent = formatted.label;
+    return timeEl;
+  }
+
   function formatRelativeTime(iso) {
     if (!iso) return "";
     const diff = Math.max(0, Date.now() - new Date(iso).getTime());
@@ -1342,7 +1379,12 @@
       if (item.type === "user") {
         const div = document.createElement("div");
         div.className = "msg-user";
-        div.textContent = item.text || "";
+        if (item.text) {
+          const body = document.createElement("div");
+          body.className = "msg-user-text";
+          body.textContent = item.text;
+          div.appendChild(body);
+        }
         if (item.images && item.images.length) {
           const badges = document.createElement("div");
           badges.className = "msg-user-images";
@@ -1354,6 +1396,8 @@
           });
           div.appendChild(badges);
         }
+        const timeEl = createMessageTimeEl(item.timestamp);
+        if (timeEl) div.appendChild(timeEl);
         frag.appendChild(div);
       } else if (item.type === "thought") {
         const key = "thought-" + idx;
@@ -1375,6 +1419,8 @@
         div.className = "msg-assistant";
         div.innerHTML = renderMarkdown(item.text || "");
         wireCopyButtons(div);
+        const timeEl = createMessageTimeEl(item.timestamp);
+        if (timeEl) div.appendChild(timeEl);
         frag.appendChild(div);
       } else if (item.type === "plan") {
         frag.appendChild(renderPlanCard(item));
