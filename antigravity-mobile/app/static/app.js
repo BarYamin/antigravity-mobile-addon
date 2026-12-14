@@ -200,12 +200,52 @@
 
   const colorSchemeMQ = window.matchMedia("(prefers-color-scheme: dark)");
 
+  const UI_THEMES = [
+    {
+      id: "default",
+      label: "Default",
+      desc: "Classic Home Assistant palette, system fonts, and emoji accents.",
+      emoji: true,
+      themeColor: { dark: "#111318", light: "#ffffff" },
+    },
+    {
+      id: "minimal",
+      label: "Minimal",
+      desc: "Warm neutral palette, amber accent, IBM Plex fonts, and clean text labels.",
+      emoji: false,
+      themeColor: { dark: "#111110", light: "#f6f5f1" },
+    },
+  ];
+
+  const BG_ACTIVITY_ICONS = {
+    timer: { emoji: "⏱️", text: "timer" },
+    subagent: { emoji: "🤖", text: "agent" },
+    task: { emoji: "⚙️", text: "task" },
+  };
+
   function getThemePreference() {
     try {
       const saved = localStorage.getItem("agy_theme");
       if (saved === "light" || saved === "dark") return saved;
     } catch (_) {}
     return "system";
+  }
+
+  function getUiThemeId() {
+    try {
+      const saved = localStorage.getItem("agy_ui_theme");
+      if (UI_THEMES.some((t) => t.id === saved)) return saved;
+    } catch (_) {}
+    return UI_THEMES[0].id;
+  }
+
+  function activeUiTheme() {
+    const id = getUiThemeId();
+    return UI_THEMES.find((t) => t.id === id) || UI_THEMES[0];
+  }
+
+  function uiLabel(emojiPrefix, text) {
+    return activeUiTheme().emoji ? `${emojiPrefix} ${text}` : text;
   }
 
   function setThemePreference(pref) {
@@ -216,16 +256,41 @@
     applyTheme();
   }
 
+  function setUiTheme(id) {
+    const target = UI_THEMES.find((t) => t.id === id) || UI_THEMES[0];
+    try {
+      if (target.id === UI_THEMES[0].id) localStorage.removeItem("agy_ui_theme");
+      else localStorage.setItem("agy_ui_theme", target.id);
+    } catch (_) {}
+    applyUiTheme();
+    renderControls();
+    renderSessions();
+    renderTimeline();
+    renderPermissions();
+    renderBackgroundActivities();
+    renderQueue();
+  }
+
   function applyTheme() {
     const pref = getThemePreference();
     const theme = pref === "system" ? (colorSchemeMQ.matches ? "dark" : "light") : pref;
     document.documentElement.setAttribute("data-theme", theme);
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute("content", theme === "light" ? "#ffffff" : "#111318");
+    if (meta) {
+      const palette = activeUiTheme().themeColor || UI_THEMES[0].themeColor;
+      meta.setAttribute("content", palette[theme] || palette.dark);
+    }
+  }
+
+  function applyUiTheme() {
+    const uiTheme = activeUiTheme();
+    document.documentElement.setAttribute("data-ui-theme", uiTheme.id);
+    document.documentElement.setAttribute("data-ui-emoji", uiTheme.emoji ? "true" : "false");
+    applyTheme();
   }
 
   function initTheme() {
-    applyTheme();
+    applyUiTheme();
     const onChange = () => {
       if (getThemePreference() === "system") applyTheme();
     };
@@ -925,7 +990,7 @@
         : (state.modes.availableModes || []).map((m) => ({ value: m.id, name: m.name, description: m.description }));
     const modeOptions = rawModeOptions.map((m) => ({ ...m }));
     if (state.allowTurbo && !modeOptions.some((m) => m.value === "turbo")) {
-      modeOptions.push({ value: "turbo", name: "⚡ Turbo" });
+      modeOptions.push({ value: "turbo", name: uiLabel("⚡", "Turbo") });
     }
     const rawCurrentMode =
       state.modes.currentModeId || (modeOpt && modeOpt.currentValue) || "default";
@@ -947,7 +1012,11 @@
     const c = getSessionControls();
     const modelText = c.activeModel ? c.activeModel.name : "Model";
     els.pillModel.textContent = modelText + (c.activeThink ? ` · ${c.activeThink.name}` : "");
-    els.pillMode.textContent = c.isTurboActive ? "⚡ Turbo" : c.activeMode ? c.activeMode.name : c.effectiveMode;
+    els.pillMode.textContent = c.isTurboActive
+      ? uiLabel("⚡", "Turbo")
+      : c.activeMode
+      ? c.activeMode.name
+      : c.effectiveMode;
     els.pillMode.classList.toggle("turbo", c.isTurboActive);
     updateSettingsRowMeta();
     if (state.settings.page === "session" || state.settings.page === "index") renderSettings();
@@ -1055,7 +1124,13 @@
       if (isPinned) {
         const pinIcon = document.createElement("span");
         pinIcon.className = "session-pin-icon";
-        pinIcon.textContent = "📌";
+        if (activeUiTheme().emoji) {
+          pinIcon.textContent = "📌";
+        } else {
+          pinIcon.innerHTML =
+            '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 17v5M9 3h6l-1 6 3 3H7l3-3-1-6Z"/></svg>';
+          pinIcon.setAttribute("aria-label", "Pinned");
+        }
         pinIcon.title = "Pinned";
         title.appendChild(pinIcon);
       }
@@ -1221,7 +1296,7 @@
         const pinBtn = document.createElement("button");
         pinBtn.type = "button";
         pinBtn.className = "session-menu-btn";
-        pinBtn.textContent = isPinned ? "Unpin" : "📌 Pin";
+        pinBtn.textContent = isPinned ? "Unpin" : uiLabel("📌", "Pin");
         pinBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           clearSessionRowStates();
@@ -1232,7 +1307,7 @@
         const renameBtn = document.createElement("button");
         renameBtn.type = "button";
         renameBtn.className = "session-menu-btn";
-        renameBtn.textContent = "✏️ Rename";
+        renameBtn.textContent = uiLabel("✏️", "Rename");
         renameBtn.addEventListener("click", (ev) => {
           ev.stopPropagation();
           clearSessionRowStates();
@@ -1359,7 +1434,7 @@
           item.images.forEach((im) => {
             const b = document.createElement("span");
             b.className = "msg-user-img-badge";
-            b.textContent = "📎 " + (im.name || "image");
+            b.textContent = uiLabel("📎", im.name || "image");
             badges.appendChild(b);
           });
           div.appendChild(badges);
@@ -1373,7 +1448,7 @@
         if (openKeys.has(key)) details.open = true;
 
         const sum = document.createElement("summary");
-        sum.textContent = "💭 Reasoning";
+        sum.textContent = uiLabel("💭", "Reasoning");
         const body = document.createElement("div");
         body.className = "thought-body";
         body.textContent = item.text || "";
@@ -1530,7 +1605,7 @@
         tDetails.setAttribute("data-key", tKey);
         if (openKeys.has(tKey)) tDetails.open = true;
         const tSum = document.createElement("summary");
-        tSum.textContent = "💭 Reasoning";
+        tSum.textContent = uiLabel("💭", "Reasoning");
         const tBody = document.createElement("div");
         tBody.className = "thought-body";
         tBody.textContent = entry.text || "";
@@ -1709,7 +1784,7 @@
 
       const hdr = document.createElement("div");
       hdr.className = "perm-header";
-      hdr.textContent = "⚠️ Approval Required";
+      hdr.textContent = uiLabel("⚠️", "Approval Required");
       card.appendChild(hdr);
 
       const tc = perm.toolCall || {};
@@ -1801,7 +1876,8 @@
 
       const icon = document.createElement("span");
       icon.className = "bg-activity-icon";
-      icon.textContent = act.kind === "timer" ? "⏱️" : act.kind === "subagent" ? "🤖" : "⚙️";
+      const bgIcon = BG_ACTIVITY_ICONS[act.kind] || BG_ACTIVITY_ICONS.task;
+      icon.textContent = activeUiTheme().emoji ? bgIcon.emoji : bgIcon.text;
 
       const lbl = document.createElement("span");
       lbl.className = "bg-activity-label";
@@ -1873,7 +1949,7 @@
 
       const badge = document.createElement("span");
       badge.className = "queue-chip-badge";
-      badge.textContent = items.length > 1 ? `⏳ #${idx + 1}` : "⏳ Queued";
+      badge.textContent = uiLabel("⏳", items.length > 1 ? `#${idx + 1}` : "Queued");
 
       const txt = document.createElement("span");
       txt.className = "queue-chip-text";
@@ -3420,7 +3496,11 @@
         linkRow("CLI updates", addon.agy_auto_update === false ? "Manual" : "Automatic", "account", "agy_auto_update"),
         linkRow("Remote control", (d.remote || {}).active ? "On" : "Off", "account"),
         linkRow("Saved conversations", conv.count ? `${conv.count} · ${conv.size}` : "", "account"),
-        linkRow("Appearance", { system: "System", light: "Light", dark: "Dark" }[getThemePreference()], "account")
+        linkRow(
+          "Appearance",
+          `${{ system: "System", light: "Light", dark: "Dark" }[getThemePreference()]} · ${activeUiTheme().label}`,
+          "account"
+        )
       ),
       h(
         "div",
@@ -3841,6 +3921,15 @@
           setThemePreference(v);
           renderSettings();
         }
+      ),
+      setHeader("Theme"),
+      setGroup(
+        UI_THEMES.map((t) =>
+          radioRow(t.label, t.desc, t.id, t.id === getUiThemeId(), () => {
+            setUiTheme(t.id);
+            renderSettings();
+          })
+        )
       ),
       setGroup(
         h(
