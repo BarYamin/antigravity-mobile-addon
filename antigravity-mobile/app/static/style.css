@@ -2077,6 +2077,17 @@ body {
   border-color: var(--accent);
 }
 
+.composer.listening {
+  border-color: rgba(239, 68, 68, 0.7);
+  box-shadow: 0 0 0 2px rgba(239, 68, 68, 0.16);
+}
+
+.mic-btn.listening {
+  color: #ffffff;
+  background: var(--danger);
+  animation: pulse 1.1s infinite;
+}
+
 .composer-icon-btn {
   width: 38px;
   height: 38px;

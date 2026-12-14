@@ -99,6 +99,26 @@ class TestAddonPackaging(unittest.TestCase):
         self.assertIn("--safe-top-offset", js)
         self.assertIn("--safe-bottom-offset", js)
 
+    def test_frontend_opt_in_voice_dictation_guardrails(self) -> None:
+        html = (ADDON / "app/static/index.html").read_text(encoding="utf-8")
+        js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
+        css = (ADDON / "app/static/style.css").read_text(encoding="utf-8")
+
+        self.assertIn('id="btn-mic"', html)
+        self.assertIn('class="composer-icon-btn mic-btn hidden"', html)
+        self.assertIn('VOICE_INPUT_KEY = "agy_voice_input"', js)
+        self.assertIn("window.isSecureContext === false", js)
+        self.assertIn("VOICE_SILENCE_MS", js)
+        self.assertIn("syncVoiceButtonVisibility()", js)
+        self.assertIn(".mic-btn.listening", css)
+
+        # Dictation handlers must never auto-submit prompts
+        start_idx = js.index("function startVoiceInput()")
+        end_idx = js.index("if (els.btnMic)", start_idx)
+        voice_block = js[start_idx:end_idx]
+        self.assertNotIn("submitPrompt(", voice_block)
+        self.assertNotIn('type: "prompt"', voice_block)
+
     def test_frontend_permission_presets_valid_and_default_off(self) -> None:
         import json
         import sys
