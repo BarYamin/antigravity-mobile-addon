@@ -47,6 +47,9 @@ ADDON_OPTION_TYPES: dict[str, Any] = {
     "gemini_api_key": str,
 }
 
+# Security boundaries that must be opted into from Home Assistant's App Configuration tab.
+HA_ONLY_ADDON_OPTIONS = {"allow_turbo_mode", "enable_terminal_tab"}
+
 CONVERSATION_AGES = {"7d", "30d", "90d", "180d"}
 
 
@@ -263,7 +266,15 @@ class SettingsManager:
     def _write_json_atomic(path: Path, data: dict[str, Any]) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_suffix(path.suffix + ".tmp")
-        tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        payload = json.dumps(data, indent=2) + "\n"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        os.chmod(tmp, 0o600)
         os.replace(tmp, path)
 
     # ------------------------------------------------------------------
@@ -299,6 +310,10 @@ class SettingsManager:
         current = self._read_options_raw()
         merged = dict(current)
         for key, value in patch.items():
+            if key in HA_ONLY_ADDON_OPTIONS:
+                raise SettingsError(
+                    f"{key} can only be changed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration"
+                )
             kind = ADDON_OPTION_TYPES.get(key)
             if kind is None:
                 raise SettingsError(f"Unknown add-on option: {key}")
@@ -314,6 +329,11 @@ class SettingsManager:
             elif isinstance(kind, tuple):
                 if value not in kind:
                     raise SettingsError(f"{key} must be one of: {', '.join(kind)}")
+                if key == "execution_mode" and value == "turbo" and not current.get("allow_turbo_mode"):
+                    raise SettingsError(
+                        "execution_mode cannot be set to 'turbo' until allow_turbo_mode is enabled in "
+                        "Home Assistant: Settings → Apps → Antigravity Mobile → Configuration"
+                    )
             merged[key] = value
         status, body = await self._http_post("/addons/self/options", {"options": merged})
         if status != 200:

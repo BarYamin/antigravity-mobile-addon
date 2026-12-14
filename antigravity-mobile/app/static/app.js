@@ -3158,10 +3158,10 @@
       setHeader("Permissions", "permissions.allow"),
       setGroup(
         linkRow("Allow rules", `${(agy.permissionsAllow || []).length} rules`, "permissions"),
-        toggleRow("Offer Turbo in the Mode menu", "allow_turbo_mode", Boolean(addon.allow_turbo_mode), (on) => addonUpdate({ allow_turbo_mode: on }), { disabled: addonLocked }),
+        valueRow("Offer Turbo in the Mode menu", addon.allow_turbo_mode ? "On · HA config" : "Off · HA config", "allow_turbo_mode"),
         valueRow("Terminal sandbox", "Off · locked", "enableTerminalSandbox")
       ),
-      setNote("Home Assistant OS blocks the nested namespaces the sandbox needs, so the add-on keeps it off."),
+      setNote("Home Assistant OS blocks the nested namespaces the sandbox needs, so the add-on keeps it off. Turbo mode is managed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."),
 
       setHeader("Integrations"),
       setGroup(
@@ -3193,12 +3193,12 @@
         toggleRow("Safety and validation hooks", "enable_safety_hooks", addon.enable_safety_hooks !== false, (on) => addonUpdate({ enable_safety_hooks: on }), { disabled: addonLocked }),
         toggleRow("Back up YAML before edits", "auto_backup_before_edit", addon.auto_backup_before_edit !== false, (on) => addonUpdate({ auto_backup_before_edit: on }), { disabled: addonLocked }),
         toggleRow("Connect Home Assistant MCP", "enable_ha_mcp", addon.enable_ha_mcp !== false, (on) => addonUpdate({ enable_ha_mcp: on }), { disabled: addonLocked }),
-        toggleRow("Terminal tab", "enable_terminal_tab", addon.enable_terminal_tab !== false, (on) => addonUpdate({ enable_terminal_tab: on }), { disabled: addonLocked })
+        valueRow("Terminal tab", addon.enable_terminal_tab === false ? "Off · HA config" : "On · HA config", "enable_terminal_tab")
       ),
       setNote(
         addonLocked
           ? "Add-on options can only be changed when this runs as a Home Assistant add-on."
-          : "Add-on options take effect after the add-on restarts."
+          : "Add-on options take effect after the add-on restarts. Turbo mode and Terminal tab are managed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."
       ),
 
       setHeader("Account & system"),
@@ -3238,7 +3238,7 @@
       radioRow(m.name, m.description || MODE_DESCRIPTIONS[m.value] || "", m.value, m.value === c.effectiveMode, () => setSessionMode(m.value))
     );
     if (!state.allowTurbo) {
-      modeRows.push(radioRow("Turbo", "Skips every permission prompt. Turn on “Offer Turbo” in Permissions first.", "turbo", false, null, { disabled: true }));
+      modeRows.push(radioRow("Turbo", "Skips every permission prompt. Enable allow_turbo_mode in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration.", "turbo", false, null, { disabled: true }));
     }
     const pct = contextPercent();
     const activeName = c.activeModel ? c.activeModel.name : "";
@@ -3389,10 +3389,10 @@
 
       setHeader("Safety"),
       setGroup(
-        toggleRow("Offer Turbo in the Mode menu", "allow_turbo_mode", Boolean(addon.allow_turbo_mode), (on) => addonUpdate({ allow_turbo_mode: on }), { disabled: !addon.available }),
+        valueRow("Offer Turbo in the Mode menu", addon.allow_turbo_mode ? "On · HA config" : "Off · HA config", "allow_turbo_mode"),
         valueRow("Terminal sandbox", "Off · locked", "enableTerminalSandbox")
       ),
-      setNote("Turbo runs agy with --dangerously-skip-permissions: edits, commands and MCP calls all run without a prompt."),
+      setNote("Turbo runs agy with --dangerously-skip-permissions: edits, commands and MCP calls all run without a prompt. Change allow_turbo_mode in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."),
     ];
   }
 

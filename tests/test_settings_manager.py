@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import sys
 import tempfile
 import unittest
@@ -126,13 +128,37 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         path, payload = self.poster.calls[-1]
         self.assertEqual(path, "/addons/self/options")
         self.assertEqual(payload["options"], {"enable_ha_mcp": False, "gemini_api_key": "secret", "execution_mode": "plan"})
+        self.assertEqual(stat.S_IMODE(self.options.stat().st_mode), 0o600)
 
         with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"execution_mode": "yolo"})
         with self.assertRaises(SettingsError):
+            await mgr.update_addon_options({"execution_mode": "turbo"})
+        with self.assertRaises(SettingsError):
+            await mgr.update_addon_options({"allow_turbo_mode": True})
+        with self.assertRaises(SettingsError):
+            await mgr.update_addon_options({"enable_terminal_tab": False})
+        with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"unknown": True})
         with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"working_directory": "relative"})
+
+        self.options.write_text(json.dumps({"allow_turbo_mode": True, "execution_mode": "default"}))
+        updated = await mgr.update_addon_options({"execution_mode": "turbo"})
+        self.assertEqual(updated["execution_mode"], "turbo")
+
+    def test_write_json_atomic_enforces_0600_permissions(self) -> None:
+        path = self.cli_dir / "settings.json"
+        path.write_text("{}")
+        os.chmod(path, 0o644)
+        self.make().update_agy_settings({"allowNonWorkspaceAccess": True})
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
+        self.options.write_text(json.dumps({"allow_turbo_mode": False, "enable_terminal_tab": True}))
+        os.chmod(self.options, 0o644)
+        view = self.make().addon_options()
+        self.assertFalse(view["allow_turbo_mode"])
+        self.assertTrue(view["enable_terminal_tab"])
 
     async def test_addon_options_need_supervisor(self) -> None:
         mgr = self.make(token="")
