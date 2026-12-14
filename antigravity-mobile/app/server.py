@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -27,12 +28,18 @@ APP_DIR = Path(__file__).resolve().parent
 STATIC_DIR = APP_DIR / "static"
 
 
+_STATIC_ASSET_ATTR_RE = re.compile(r'((?:href|src)="\./static/[^"?]+\.(?:css|js))(")')
+
+
 def _compute_asset_version() -> str:
     h = hashlib.sha256()
-    for name in ("app.js", "style.css"):
-        p = STATIC_DIR / name
-        if p.is_file():
-            h.update(p.read_bytes())
+    paths = sorted(
+        p for p in STATIC_DIR.rglob("*")
+        if p.is_file() and p.suffix in (".js", ".css")
+    )
+    for p in paths:
+        h.update(str(p.relative_to(STATIC_DIR)).encode("utf-8"))
+        h.update(p.read_bytes())
     return h.hexdigest()[:10]
 
 
@@ -148,13 +155,7 @@ def create_app(
 
     async def handle_index(_request: web.Request) -> web.StreamResponse:
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
-        html = html.replace(
-            'href="./static/style.css"',
-            f'href="./static/style.css?v={asset_version}"',
-        ).replace(
-            'src="./static/app.js"',
-            f'src="./static/app.js?v={asset_version}"',
-        )
+        html = _STATIC_ASSET_ATTR_RE.sub(rf"\1?v={asset_version}\2", html)
         return web.Response(
             text=html,
             content_type="text/html",

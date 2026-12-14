@@ -78,8 +78,18 @@ class TestAddonPackaging(unittest.TestCase):
         html = (ADDON / "app/static/index.html").read_text(encoding="utf-8")
         js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
 
-        self.assertIn('href="./static/style.css"', html)
-        self.assertIn('src="./static/app.js"', html)
+        for rel in (
+            "./static/css/themes.css",
+            "./static/style.css",
+            "./static/css/settings.css",
+            "./static/js/themes.js",
+            "./static/js/markdown.js",
+            "./static/js/voice.js",
+            "./static/js/artifacts.js",
+            "./static/js/settings.js",
+            "./static/app.js",
+        ):
+            self.assertIn(rel, html, f"Missing modular asset {rel} in index.html")
         self.assertNotIn('href="/static/', html)
         self.assertNotIn('src="/static/', html)
         self.assertIn('new URL("./ws", window.location.href)', js)
@@ -87,40 +97,42 @@ class TestAddonPackaging(unittest.TestCase):
         self.assertIsNone(re.search(r"https?://cdn\.", html))
 
     def test_frontend_safe_area_iframe_handling(self) -> None:
-        css = (ADDON / "app/static/style.css").read_text(encoding="utf-8")
-        js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
+        css = (ADDON / "app/static/css/themes.css").read_text(encoding="utf-8")
+        themes_js = (ADDON / "app/static/js/themes.js").read_text(encoding="utf-8")
+        app_js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
 
         self.assertIn("--safe-top-offset: 0px;", css)
         self.assertIn("--safe-bottom-offset: 0px;", css)
         self.assertIn("env(safe-area-inset-top, 0px) - var(--safe-top-offset)", css)
         self.assertIn("env(safe-area-inset-bottom, 0px) - var(--safe-bottom-offset)", css)
-        self.assertIn("initSafeArea()", js)
-        self.assertIn("window.frameElement", js)
-        self.assertIn("--safe-top-offset", js)
-        self.assertIn("--safe-bottom-offset", js)
+        self.assertIn("initSafeArea()", app_js)
+        self.assertIn("window.frameElement", themes_js)
+        self.assertIn("--safe-top-offset", themes_js)
+        self.assertIn("--safe-bottom-offset", themes_js)
 
     def test_frontend_opt_in_voice_dictation_guardrails(self) -> None:
         html = (ADDON / "app/static/index.html").read_text(encoding="utf-8")
-        js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
+        voice_js = (ADDON / "app/static/js/voice.js").read_text(encoding="utf-8")
+        app_js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
         css = (ADDON / "app/static/style.css").read_text(encoding="utf-8")
 
         self.assertIn('id="btn-mic"', html)
         self.assertIn('class="composer-icon-btn mic-btn hidden"', html)
         self.assertIn('id="voice-status-bar"', html)
         self.assertIn('id="voice-status-lang"', html)
-        self.assertIn('VOICE_INPUT_KEY = "agy_voice_input"', js)
-        self.assertIn('VOICE_LANG_KEY = "agy_voice_lang"', js)
-        self.assertIn("getEffectiveVoiceLang()", js)
-        self.assertIn("window.isSecureContext === false", js)
-        self.assertIn("VOICE_SILENCE_MS", js)
-        self.assertIn("syncVoiceButtonVisibility()", js)
+        self.assertIn('VOICE_INPUT_KEY = "agy_voice_input"', voice_js)
+        self.assertIn('VOICE_LANG_KEY = "agy_voice_lang"', voice_js)
+        self.assertIn("getEffectiveVoiceLang()", voice_js)
+        self.assertIn("window.isSecureContext === false", voice_js)
+        self.assertIn("VOICE_SILENCE_MS", voice_js)
+        self.assertIn("syncButtonVisibility()", app_js)
         self.assertIn(".mic-btn.listening", css)
         self.assertIn(".voice-status-bar", css)
 
         # Dictation handlers must never auto-submit prompts
-        start_idx = js.index("function startVoiceInput()")
-        end_idx = js.index("if (els.btnMic)", start_idx)
-        voice_block = js[start_idx:end_idx]
+        start_idx = voice_js.index("function startVoiceInput()")
+        end_idx = voice_js.index("if (els.btnMic)", start_idx)
+        voice_block = voice_js[start_idx:end_idx]
         self.assertNotIn("submitPrompt(", voice_block)
         self.assertNotIn('type: "prompt"', voice_block)
 
@@ -128,9 +140,9 @@ class TestAddonPackaging(unittest.TestCase):
         import json
         import sys
 
-        js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
+        js = (ADDON / "app/static/js/settings.js").read_text(encoding="utf-8")
         m = re.search(r"const PERMISSION_PRESETS = (\[.*?\]);", js, re.S)
-        self.assertIsNotNone(m, "PERMISSION_PRESETS missing from app.js")
+        self.assertIsNotNone(m, "PERMISSION_PRESETS missing from js/settings.js")
         presets = json.loads(
             subprocess.check_output(
                 ["node", "-e", f"console.log(JSON.stringify({m.group(1)}))"],
@@ -166,17 +178,18 @@ class TestAddonPackaging(unittest.TestCase):
         ):
             self.assertTrue((fonts_dir / name).is_file(), f"Missing bundled font file: {name}")
 
-        css = (ADDON / "app/static/style.css").read_text(encoding="utf-8")
-        js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
+        css = (ADDON / "app/static/css/themes.css").read_text(encoding="utf-8")
+        js = (ADDON / "app/static/js/themes.js").read_text(encoding="utf-8")
 
         self.assertIn("--bg: #111318;", css)
         self.assertIn("--accent: #38bdf8;", css)
+        self.assertIn('url("../fonts/ibm-plex-sans-latin-var.woff2")', css)
         self.assertIn('[data-ui-theme="minimal"]', css)
         self.assertIn('[data-ui-theme="minimal"][data-theme="light"]', css)
         self.assertIn('[data-ui-emoji="false"]', css)
 
         m = re.search(r"const UI_THEMES = (\[.*?\]);", js, re.S)
-        self.assertIsNotNone(m, "UI_THEMES registry missing from app.js")
+        self.assertIsNotNone(m, "UI_THEMES registry missing from js/themes.js")
         themes = json.loads(
             subprocess.check_output(
                 ["node", "-e", f"console.log(JSON.stringify({m.group(1)}))"],
@@ -192,10 +205,11 @@ class TestAddonPackaging(unittest.TestCase):
         self.assertIn('localStorage.getItem("agy_ui_theme")', js)
 
     def test_js_syntax_with_node(self) -> None:
-        for js_file in [
-            ADDON / "app/static/app.js",
+        js_files = sorted((ADDON / "app/static").rglob("*.js")) + [
             ADDON / "rootfs/usr/share/ttyd/link-fix.js",
-        ]:
+        ]
+        self.assertGreaterEqual(len(js_files), 7)
+        for js_file in js_files:
             res = subprocess.run(
                 ["node", "--check", str(js_file)],
                 capture_output=True,
