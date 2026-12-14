@@ -2,6 +2,19 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.4.0
+- **Selectable UI Themes & Optional Minimal Theme** ([#4](https://github.com/BarYamin/antigravity-mobile-addon/pull/4) by @domgrimm):
+  - Added a scalable, CSS-token-driven `UI_THEMES` registry (`Default` and optional `Minimal`) configurable per device under **Settings → Appearance** alongside Auto/Dark/Light color schemes
+  - Bundled local **IBM Plex Sans** and **IBM Plex Mono** `.woff2` fonts (zero external CDN requests) for the optional `Minimal` theme, keeping `Default` unchanged unless selected
+- **Opt-In Browser Voice Dictation (STT)**:
+  - Added strictly opt-in voice dictation (**Settings → Voice dictation**, off by default, per-device `localStorage`) using the browser's built-in `SpeechRecognition` API (works locally on supported devices; hidden automatically on unsupported browsers/WebViews)
+  - Never auto-sends prompts — transcribed speech populates the prompt box so you can review, edit, and tap Send manually
+  - Includes a compact live **Listening…** bar above the composer with a manual **Pause** button, 4-second silence auto-stop, expected language pill (e.g. `EN-US`), and a per-device language selector (`Browser default` + common locales)
+- **Codebase Modularization & Asset Cache-Busting**:
+  - Split the frontend into focused, zero-build-step modules: `static/js/{themes,markdown,voice,artifacts,settings}.js` + slimmed `app.js`, and `static/css/{themes,settings}.css` + `style.css`
+  - Extracted conversation artifact handling from `acp_client.py` into `app/artifacts.py`
+  - Upgraded `server.py` cache-busting to hash all `.js`/`.css` assets recursively under `static/` and append `?v=<hash>` to every asset tag automatically, with CI `node --check` covering all JS modules
+
 ## 1.3.0
 - **Dedicated Settings Screen & Default-Off Permission Presets** ([#3](https://github.com/BarYamin/antigravity-mobile-addon/pull/3) by @domgrimm):
   - Added a full in-app **Settings** view (`/settings` or drawer footer) managing `agy` defaults (`model`, `runningLightSpeed`, `allowNonWorkspaceAccess`, `additionalDirectories`, `trustedWorkspaces`, `permissions.allow`), session controls (*Use this model for new chats*), integrations (MCP servers, plugins, bundled harness), add-on options, remote control, conversation compaction/cleanup, and account/quota status

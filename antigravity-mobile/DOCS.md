@@ -61,7 +61,7 @@ Type `/` (or tap the **`/`** button next to the composer) to open the searchable
 ### Built-In Client & CLI Menus (Zero LLM Tokens)
 - **`/artifact`** (or `/artifact <filename>`) — Browse and preview Markdown, text, and image artifacts produced in the current conversation (tapping artifact `file://` links in chat also opens the viewer directly).
 - **`/usage`** — Opens the live Quota & Usage modal with progress bars and reset timers (powered by `agy usage --json`).
-- **`/settings`** — Opens the full Settings view for `agy` defaults, default-off Home Assistant permission presets, MCP/plugin integrations, and add-on options.
+- **`/settings`** — Opens the full Settings view for `agy` defaults, default-off Home Assistant permission presets, UI appearance themes (`Default` / `Minimal`), opt-in browser voice dictation, MCP/plugin integrations, and add-on options.
 - **`/model`** — Opens the session settings screen for Model & Thinking Level.
 - **`/mode`** — Opens the session settings screen for Execution Mode.
 - **`/conversations`** — Opens the drawer and focuses the conversation search/switcher.

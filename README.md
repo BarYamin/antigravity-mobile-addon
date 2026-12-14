@@ -51,7 +51,8 @@ Instead of wrapping a terminal emulator as the primary interface, it connects di
 ## What's Supported
 
 ### Mobile-First Chat & Rich Streaming
-- **Native Ingress Web UI**: `100dvh` mobile viewport layout, iOS/Android safe-area insets, zero external CDN dependencies, automatic dark/light theme, and automatic `?v=<hash>` static asset cache-busting.
+- **Native Ingress Web UI**: `100dvh` mobile viewport layout, iOS/Android safe-area insets, zero external CDN dependencies, automatic dark/light color scheme, selectable UI themes (`Default` and optional `Minimal` with bundled local IBM Plex fonts), and automatic `?v=<hash>` static asset cache-busting.
+- **Opt-in browser voice dictation (STT)**: Enable per-device under **Settings → Voice dictation** (off by default) to dictate prompts with live listening indicator, manual pause + 4-second silence auto-stop, and selectable expected language — populates the input box without auto-sending.
 - **Full Markdown rendering**: Headings, tables, blockquotes, horizontal rules, copyable code blocks, and tap-to-copy **`file://` path badges** (`📄 config.yaml`).
 - **Structured agent timeline**:
   - **Live Steps checklist cards**: `update_steps` calls render as an in-place **Steps** card per turn with progress count (`3/3 ✓`) and progress bar.
