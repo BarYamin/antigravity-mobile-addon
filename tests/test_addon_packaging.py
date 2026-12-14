@@ -106,11 +106,16 @@ class TestAddonPackaging(unittest.TestCase):
 
         self.assertIn('id="btn-mic"', html)
         self.assertIn('class="composer-icon-btn mic-btn hidden"', html)
+        self.assertIn('id="voice-status-bar"', html)
+        self.assertIn('id="voice-status-lang"', html)
         self.assertIn('VOICE_INPUT_KEY = "agy_voice_input"', js)
+        self.assertIn('VOICE_LANG_KEY = "agy_voice_lang"', js)
+        self.assertIn("getEffectiveVoiceLang()", js)
         self.assertIn("window.isSecureContext === false", js)
         self.assertIn("VOICE_SILENCE_MS", js)
         self.assertIn("syncVoiceButtonVisibility()", js)
         self.assertIn(".mic-btn.listening", css)
+        self.assertIn(".voice-status-bar", css)
 
         # Dictation handlers must never auto-submit prompts
         start_idx = js.index("function startVoiceInput()")

@@ -73,6 +73,9 @@
     btnAttach: $("btn-attach"),
     btnSlash: $("btn-slash"),
     btnMic: $("btn-mic"),
+    voiceStatusBar: $("voice-status-bar"),
+    voiceStatusLang: $("voice-status-lang"),
+    btnVoicePause: $("btn-voice-pause"),
     promptInput: $("prompt-input"),
     btnSend: $("btn-send"),
     btnStop: $("btn-stop"),
@@ -134,8 +137,25 @@
   };
 
   const VOICE_INPUT_KEY = "agy_voice_input";
+  const VOICE_LANG_KEY = "agy_voice_lang";
   const VOICE_SILENCE_MS = 4000;
   const VOICE_INITIAL_SILENCE_MS = 8000;
+  const VOICE_LANG_OPTIONS = [
+    ["", "Browser default"],
+    ["en-US", "English (US)"],
+    ["en-GB", "English (UK)"],
+    ["he-IL", "עברית (Hebrew)"],
+    ["es-ES", "Español"],
+    ["fr-FR", "Français"],
+    ["de-DE", "Deutsch"],
+    ["it-IT", "Italiano"],
+    ["pt-BR", "Português (BR)"],
+    ["nl-NL", "Nederlands"],
+    ["ru-RU", "Русский"],
+    ["ar-SA", "العربية"],
+    ["ja-JP", "日本語"],
+    ["zh-CN", "中文 (简体)"],
+  ];
 
   const voiceState = {
     listening: false,
@@ -1850,7 +1870,7 @@
     els.btnSend.classList.toggle("queue-mode", state.isRunning);
     els.btnSend.title = state.isRunning ? "Queue follow-up message" : "Send message";
     els.promptInput.placeholder = voiceState.listening
-      ? "Listening…"
+      ? `Listening (${getEffectiveVoiceLang()})…`
       : state.isRunning
       ? "Queue follow-up…"
       : "Message Antigravity…";
@@ -2223,10 +2243,32 @@
     syncVoiceButtonVisibility();
   }
 
+  function getVoiceLangPreference() {
+    try {
+      return String(localStorage.getItem(VOICE_LANG_KEY) || "").trim();
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function setVoiceLangPreference(lang) {
+    const clean = String(lang || "").trim();
+    try {
+      if (clean) localStorage.setItem(VOICE_LANG_KEY, clean);
+      else localStorage.removeItem(VOICE_LANG_KEY);
+    } catch (_) {}
+    updateVoiceButtonUI();
+  }
+
+  function getEffectiveVoiceLang() {
+    return getVoiceLangPreference() || (typeof navigator !== "undefined" && navigator.language) || "en-US";
+  }
+
   function syncVoiceButtonVisibility() {
     if (!els.btnMic) return;
     const show = getVoiceInputEnabled() && isVoiceInputSupported();
     els.btnMic.classList.toggle("hidden", !show);
+    updateVoiceButtonUI();
   }
 
   function clearVoiceSilenceTimer() {
@@ -2255,12 +2297,19 @@
   function updateVoiceButtonUI() {
     if (!els.btnMic) return;
     const active = voiceState.listening;
+    const lang = getEffectiveVoiceLang();
     els.btnMic.classList.toggle("listening", active);
     els.btnMic.setAttribute("aria-pressed", active ? "true" : "false");
-    els.btnMic.setAttribute("aria-label", active ? "Stop voice dictation" : "Voice dictation");
-    els.btnMic.title = active ? "Tap to pause dictation" : "Voice dictation";
+    els.btnMic.setAttribute("aria-label", active ? `Stop voice dictation (${lang})` : `Voice dictation (${lang})`);
+    els.btnMic.title = active ? `Tap to pause dictation (${lang})` : `Voice dictation (${lang})`;
     const composer = els.btnMic.closest(".composer");
     if (composer) composer.classList.toggle("listening", active);
+    if (els.voiceStatusBar) {
+      els.voiceStatusBar.classList.toggle("hidden", !active);
+    }
+    if (els.voiceStatusLang) {
+      els.voiceStatusLang.textContent = lang;
+    }
     updateRunningUI();
   }
 
@@ -2297,7 +2346,7 @@
     const rec = new Ctor();
     rec.continuous = true;
     rec.interimResults = true;
-    rec.lang = (navigator && navigator.language) || "en-US";
+    rec.lang = getEffectiveVoiceLang();
 
     voiceState.baseText = els.promptInput.value || "";
     voiceState.recognition = rec;
@@ -2363,6 +2412,11 @@
       } else {
         startVoiceInput();
       }
+    });
+  }
+  if (els.btnVoicePause) {
+    els.btnVoicePause.addEventListener("click", () => {
+      if (voiceState.listening) stopVoiceInput({ reason: "manual" });
     });
   }
 
@@ -3624,7 +3678,7 @@
         linkRow("CLI updates", addon.agy_auto_update === false ? "Manual" : "Automatic", "account", "agy_auto_update"),
         linkRow("Remote control", (d.remote || {}).active ? "On" : "Off", "account"),
         linkRow("Saved conversations", conv.count ? `${conv.count} · ${conv.size}` : "", "account"),
-        linkRow("Voice dictation", getVoiceInputEnabled() ? (isVoiceInputSupported() ? "On" : "Unavailable") : "Off", "account"),
+        linkRow("Voice dictation", getVoiceInputEnabled() ? (isVoiceInputSupported() ? `On · ${getEffectiveVoiceLang()}` : "Unavailable") : "Off", "account"),
         linkRow("Appearance", { system: "System", light: "Light", dark: "Dark" }[getThemePreference()], "account")
       ),
       h(
@@ -4047,6 +4101,30 @@
             disabled: !isVoiceInputSupported(),
             desc: "Show a mic button in the composer (manual pause + 4s silence auto-stop; never auto-sends).",
           }
+        ),
+        h(
+          "div",
+          { class: "set-row" },
+          labelBlock("Dictation language", "agy_voice_lang", `Currently expecting: ${getEffectiveVoiceLang()}`),
+          h(
+            "select",
+            {
+              class: "set-select",
+              "aria-label": "Dictation language",
+              disabled: !isVoiceInputSupported(),
+              onchange: (e) => {
+                setVoiceLangPreference(e.target.value);
+                renderSettings();
+              },
+            },
+            VOICE_LANG_OPTIONS.map(([val, label]) =>
+              h("option", {
+                value: val,
+                selected: val === getVoiceLangPreference(),
+                text: val === "" ? `${label} (${(typeof navigator !== "undefined" && navigator.language) || "en-US"})` : `${label} (${val})`,
+              })
+            )
+          )
         )
       ),
       setNote(
