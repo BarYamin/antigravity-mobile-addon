@@ -2,6 +2,12 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.2.3
+- **Fixed iOS HA Ingress safe-area gap** ([#1](https://github.com/BarYamin/antigravity-mobile-addon/pull/1) by @domgrimm): Eliminated the redundant ~59px top and bottom safe-area padding inside Home Assistant's Ingress iframe while preserving full notch/home-indicator insets in Kiosk Mode and standalone windows
+- **Fixed default model/effort & mode sync** ([#2](https://github.com/BarYamin/antigravity-mobile-addon/pull/2) by @domgrimm):
+  - `session/new` now reads and applies the configured default `model` and `thought_level` from `~/.gemini/antigravity-cli/settings.json`
+  - Kept `configOptions[id="mode"]` synchronized with `set_mode()` and `mode_update` so the UI Mode pill and selector no longer stick on `Default`
+
 ## 1.2.2
 - **Adaptive desktop, tablet & mobile layouts (100% per-client, zero cross-contamination)**:
   - Replaced hardcoded `820px` max-width caps with a responsive `--content-max-width` scaling cleanly from full-width mobile up to `1240px`–`1600px` on macOS/desktop and wide monitors

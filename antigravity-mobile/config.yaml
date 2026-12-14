@@ -1,5 +1,5 @@
 name: Antigravity Mobile
-version: "1.2.2"
+version: "1.2.3"
 slug: antigravity_mobile
 url: "https://github.com/BarYamin/antigravity-mobile-addon"
 image: "ghcr.io/baryamin/antigravity-mobile-{arch}"
