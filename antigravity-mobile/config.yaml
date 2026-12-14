@@ -1,6 +1,7 @@
-name: Antigravity Mobile
-version: "1.4.0"
+name: Antigravity Mobile (Beta)
+version: "1.5.0-beta.1"
 slug: antigravity_mobile
+stage: experimental
 url: "https://github.com/BarYamin/antigravity-mobile-addon"
 image: "ghcr.io/baryamin/antigravity-mobile-{arch}"
 description: "Mobile-first native chat Web UI for Google Antigravity in Home Assistant Ingress, powered by ACP with an optional Terminal tab fallback."
@@ -13,7 +14,7 @@ init: false
 ingress: true
 ingress_port: 7681
 panel_icon: mdi:creation
-panel_title: Antigravity
+panel_title: Antigravity Beta
 homeassistant_api: true
 hassio_api: true
 hassio_role: manager
