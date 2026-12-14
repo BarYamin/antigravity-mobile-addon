@@ -106,6 +106,16 @@ MAX_CACHED_IDLE_SESSIONS = 5
 class ACPClient:
     """Manages a persistent `agy acp` subprocess and bridges ACP events."""
 
+    _EFFORT_ALIASES = {
+        "none": "none",
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "extra": "xhigh",
+        "max": "xhigh",
+    }
+
     def __init__(
         self,
         cwd: str = "/homeassistant",
@@ -115,6 +125,7 @@ class ACPClient:
         clean_command: list[str] | None = None,
         meta_path: str | Path | None = None,
         allow_turbo: bool = False,
+        settings_path: str | Path | None = None,
     ) -> None:
         self.cwd = cwd
         self.allow_turbo = bool(allow_turbo)
@@ -136,6 +147,7 @@ class ACPClient:
         self.env = env
         self.clean_command = clean_command
         self.meta_path: Path = self._resolve_meta_path(meta_path)
+        self.settings_path: Path = self._resolve_settings_path(settings_path, env)
         self._session_meta: dict[str, dict[str, Any]] = self._load_session_meta()
 
         self._proc: asyncio.subprocess.Process | None = None
@@ -369,6 +381,98 @@ class ACPClient:
         if data_dir.is_dir() and os.access(data_dir, os.W_OK):
             return data_dir / "session_meta.json"
         return Path.home() / ".gemini" / "antigravity-mobile-meta.json"
+
+    @staticmethod
+    def _resolve_settings_path(
+        settings_path: str | Path | None,
+        env: dict[str, str] | None = None,
+    ) -> Path:
+        if settings_path is not None:
+            return Path(settings_path)
+        home = ((env or {}).get("HOME") or os.environ.get("HOME") or str(Path.home())).strip()
+        return Path(home) / ".gemini" / "antigravity-cli" / "settings.json"
+
+    def _read_default_model_setting(self) -> str:
+        try:
+            if not self.settings_path.is_file():
+                return ""
+            data = json.loads(self.settings_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return str(data.get("model") or "").strip()
+        except Exception as exc:
+            logger.debug("Failed reading default model from %s: %s", self.settings_path, exc)
+        return ""
+
+    @classmethod
+    def _parse_model_setting(cls, setting: str) -> tuple[str, str | None]:
+        text = (setting or "").strip()
+        if not text:
+            return ("", None)
+        m = re.match(r"^(?P<base>.+?)\s*\((?P<effort>[A-Za-z]+)\)\s*$", text)
+        if m:
+            effort_key = m.group("effort").strip().lower()
+            if effort_key in cls._EFFORT_ALIASES:
+                return (m.group("base").strip(), cls._EFFORT_ALIASES[effort_key])
+        return (text, None)
+
+    @staticmethod
+    def _match_config_option(
+        config_options: list[dict[str, Any]],
+        config_id: str,
+        target: str,
+        aliases: dict[str, str] | None = None,
+    ) -> tuple[str | None, str | None]:
+        needle = (target or "").strip().lower()
+        if not needle:
+            return (None, None)
+        needle_alt = aliases[needle].lower() if (aliases and needle in aliases) else needle
+        for opt_group in config_options:
+            if not isinstance(opt_group, dict) or opt_group.get("id") != config_id:
+                continue
+            current = opt_group.get("currentValue")
+            current_s = str(current) if current is not None else None
+            for choice in opt_group.get("options") or []:
+                if not isinstance(choice, dict):
+                    continue
+                val = str(choice.get("value") or "")
+                name = str(choice.get("name") or "")
+                if val.lower() in (needle, needle_alt) or name.lower() in (needle, needle_alt):
+                    return (current_s, val)
+            return (current_s, None)
+        return (None, None)
+
+    async def _apply_default_model(self) -> None:
+        raw_setting = self._read_default_model_setting()
+        if not raw_setting:
+            return
+        base_model, desired_effort = self._parse_model_setting(raw_setting)
+        if not base_model:
+            return
+
+        cur_model, matched_model = self._match_config_option(self.config_options, "model", base_model)
+        if matched_model is None and desired_effort is None:
+            m = re.match(r"^(?P<base>.+?)-(?P<effort>low|medium|high|xhigh)$", base_model, re.IGNORECASE)
+            if m:
+                alt_base = m.group("base").strip()
+                cur_model, matched_model = self._match_config_option(self.config_options, "model", alt_base)
+                if matched_model is not None:
+                    desired_effort = m.group("effort").lower()
+
+        if matched_model and matched_model != cur_model:
+            try:
+                await self.set_config_option("model", matched_model)
+            except Exception:
+                logger.warning("Failed to apply default model %s", matched_model)
+
+        if desired_effort:
+            cur_effort, matched_effort = self._match_config_option(
+                self.config_options, "thought_level", desired_effort, aliases=self._EFFORT_ALIASES
+            )
+            if matched_effort and matched_effort != cur_effort:
+                try:
+                    await self.set_config_option("thought_level", matched_effort)
+                except Exception:
+                    logger.warning("Failed to apply default effort %s", matched_effort)
 
     def _load_session_meta(self) -> dict[str, dict[str, Any]]:
         try:
@@ -875,6 +979,7 @@ class ACPClient:
             mode_id = update.get("currentModeId")
             if mode_id:
                 st.modes["currentModeId"] = mode_id
+                self._sync_mode_config_option(mode_id, state_obj=st, update_active=is_active)
                 if is_active:
                     self.modes["currentModeId"] = mode_id
             if is_active:
@@ -1236,6 +1341,8 @@ class ACPClient:
                 except Exception:
                     logger.warning("Failed to apply default mode %s", desired_mode)
 
+        await self._apply_default_model()
+
         snap = self.snapshot()
         await self._broadcast({"type": "state_sync", "state": snap})
         return snap
@@ -1425,6 +1532,25 @@ class ACPClient:
             if st is not None:
                 st.config_options = res["configOptions"]
 
+    def _sync_mode_config_option(
+        self,
+        mode_id: str,
+        state_obj: SessionState | None = None,
+        update_active: bool = True,
+    ) -> None:
+        def _patch(opts: list[dict[str, Any]]) -> None:
+            for opt in opts:
+                if isinstance(opt, dict) and opt.get("id") == "mode":
+                    opt["currentValue"] = mode_id
+
+        if update_active and isinstance(self.config_options, list):
+            _patch(self.config_options)
+        st = state_obj or (self._session_states.get(self.active_session_id) if self.active_session_id else None)
+        if st is not None and isinstance(st.config_options, list):
+            if update_active:
+                st.modes["currentModeId"] = mode_id
+            _patch(st.config_options)
+
     async def set_mode(self, mode_id: str) -> dict[str, Any]:
         await self.ensure_connected()
         if not self.active_session_id:
@@ -1442,6 +1568,7 @@ class ACPClient:
                     timeout=15.0,
                 )
                 self.modes["currentModeId"] = "default"
+                self._sync_mode_config_option("default")
                 await self._broadcast(
                     {"type": "mode_update", "currentModeId": "default", "modes": self.modes, "turboMode": True}
                 )
@@ -1480,6 +1607,7 @@ class ACPClient:
                     timeout=15.0,
                 )
                 self.modes["currentModeId"] = mode_id
+                self._sync_mode_config_option(mode_id)
                 await self._broadcast(
                     {"type": "mode_update", "currentModeId": mode_id, "modes": self.modes, "turboMode": False}
                 )
@@ -1492,6 +1620,7 @@ class ACPClient:
             timeout=15.0,
         )
         self.modes["currentModeId"] = mode_id
+        self._sync_mode_config_option(mode_id)
         await self._broadcast(
             {"type": "mode_update", "currentModeId": mode_id, "modes": self.modes, "turboMode": self._turbo_active}
         )
@@ -1509,6 +1638,9 @@ class ACPClient:
         opts = res.get("configOptions")
         if isinstance(opts, list):
             self.config_options = opts
+            st = self._session_states.get(self.active_session_id) if self.active_session_id else None
+            if st is not None:
+                st.config_options = opts
             await self._broadcast({"type": "config_update", "configOptions": self.config_options})
         return res
 

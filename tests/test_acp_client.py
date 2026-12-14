@@ -1018,6 +1018,176 @@ for raw in sys.stdin:
             finally:
                 await client2.stop()
 
+    async def test_new_session_applies_default_model_and_effort_from_settings(self) -> None:
+        import tempfile
+
+        fake_server = r"""
+import json, sys
+
+state = {"model": "gemini-4-neon", "thought_level": "high"}
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+def cfg():
+    return [
+        {
+            "id": "model",
+            "name": "Model",
+            "currentValue": state["model"],
+            "options": [
+                {"value": "gemini-4-neon", "name": "Gemini 4 Neon"},
+                {"value": "gemini-4-hydrogen", "name": "Gemini 4 Hydrogen"},
+                {"value": "gemini-pro-orchestrator-neon", "name": "Orchestrator (Neon)"},
+            ],
+        },
+        {
+            "id": "thought_level",
+            "name": "Thinking Level",
+            "currentValue": state["thought_level"],
+            "options": [
+                {"value": "low", "name": "Low"},
+                {"value": "medium", "name": "Medium"},
+                {"value": "high", "name": "High"},
+                {"value": "xhigh", "name": "Extra"},
+            ],
+        },
+    ]
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "Fake"}}})
+    elif method == "session/new":
+        state["model"] = "gemini-4-neon"
+        state["thought_level"] = "high"
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "sess-new",
+                "modes": {"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}]},
+                "configOptions": cfg(),
+            },
+        })
+    elif method == "session/set_config_option":
+        cid = msg["params"]["configId"]
+        val = msg["params"]["value"]
+        state[cid] = val
+        send({"jsonrpc": "2.0", "id": mid, "result": {"configOptions": cfg()}})
+"""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_file = Path(tmp) / "settings.json"
+            settings_file.write_text(json.dumps({"model": "Gemini 4 Hydrogen (Medium)"}), encoding="utf-8")
+            client = ACPClient(
+                cwd="/tmp",
+                command=[sys.executable, "-u", "-c", fake_server],
+                meta_path=Path(tmp) / "meta.json",
+                settings_path=settings_file,
+            )
+            try:
+                await client.start()
+                snap = await client.new_session()
+                opts = {o["id"]: o["currentValue"] for o in snap["configOptions"]}
+                self.assertEqual(opts["model"], "gemini-4-hydrogen")
+                self.assertEqual(opts["thought_level"], "medium")
+
+                # Preserve non-effort parentheses like Orchestrator (Neon)
+                settings_file.write_text(json.dumps({"model": "Orchestrator (Neon)"}), encoding="utf-8")
+                snap2 = await client.new_session()
+                opts2 = {o["id"]: o["currentValue"] for o in snap2["configOptions"]}
+                self.assertEqual(opts2["model"], "gemini-pro-orchestrator-neon")
+
+                # Support CLI model ID with effort suffix
+                settings_file.write_text(json.dumps({"model": "gemini-4-hydrogen-low"}), encoding="utf-8")
+                snap3 = await client.new_session()
+                opts3 = {o["id"]: o["currentValue"] for o in snap3["configOptions"]}
+                self.assertEqual(opts3["model"], "gemini-4-hydrogen")
+                self.assertEqual(opts3["thought_level"], "low")
+            finally:
+                await client.stop()
+
+    async def test_set_mode_syncs_mode_config_option(self) -> None:
+        import tempfile
+
+        fake_server = r"""
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "Fake"}}})
+    elif method == "session/new":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "sess-mode",
+                "modes": {
+                    "currentModeId": "default",
+                    "availableModes": [
+                        {"id": "default", "name": "Default"},
+                        {"id": "accept-edits", "name": "Accept edits"},
+                        {"id": "auto", "name": "Auto"},
+                    ],
+                },
+                "configOptions": [
+                    {
+                        "id": "mode",
+                        "name": "Mode",
+                        "currentValue": "default",
+                        "options": [
+                            {"value": "default", "name": "Default"},
+                            {"value": "accept-edits", "name": "Accept edits"},
+                            {"value": "auto", "name": "Auto"},
+                        ],
+                    }
+                ],
+            },
+        })
+    elif method == "session/set_mode":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+"""
+
+        with tempfile.TemporaryDirectory() as tmp:
+            client = ACPClient(
+                cwd="/tmp",
+                command=[sys.executable, "-u", "-c", fake_server],
+                default_mode="accept-edits",
+                meta_path=Path(tmp) / "meta.json",
+                settings_path=Path(tmp) / "settings.json",
+            )
+            try:
+                await client.start()
+                snap = await client.new_session()
+                self.assertEqual(snap["modes"]["currentModeId"], "accept-edits")
+                mode_opt = next(o for o in snap["configOptions"] if o["id"] == "mode")
+                self.assertEqual(mode_opt["currentValue"], "accept-edits")
+
+                await client.set_mode("auto")
+                snap2 = client.snapshot()
+                self.assertEqual(snap2["modes"]["currentModeId"], "auto")
+                mode_opt2 = next(o for o in snap2["configOptions"] if o["id"] == "mode")
+                self.assertEqual(mode_opt2["currentValue"], "auto")
+            finally:
+                await client.stop()
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

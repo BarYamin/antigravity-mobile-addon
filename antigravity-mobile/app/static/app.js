@@ -543,7 +543,11 @@
         break;
       case "mode_update":
         if (msg.modes) state.modes = msg.modes;
-        if (msg.currentModeId) state.modes.currentModeId = msg.currentModeId;
+        if (msg.currentModeId) {
+          state.modes.currentModeId = msg.currentModeId;
+          const modeOpt = state.configOptions.find((c) => c.id === "mode");
+          if (modeOpt) modeOpt.currentValue = msg.currentModeId;
+        }
         if (typeof msg.turboMode === "boolean") state.turboMode = msg.turboMode;
         renderControls();
         break;
@@ -815,7 +819,7 @@
       modeOptions.push({ value: "turbo", name: "⚡ Turbo" });
     }
     const rawCurrentMode =
-      (modeOpt && modeOpt.currentValue) || state.modes.currentModeId || "default";
+      state.modes.currentModeId || (modeOpt && modeOpt.currentValue) || "default";
     const isTurboActive = state.turboMode && rawCurrentMode !== "plan";
     const effectiveMode = isTurboActive ? "turbo" : rawCurrentMode;
     populateSelect(els.selectMode, modeOptions, effectiveMode);
