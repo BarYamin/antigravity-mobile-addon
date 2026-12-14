@@ -318,6 +318,12 @@
     els.chatView.classList.remove("hidden");
   }
 
+  function showChatView() {
+    closeSettingsView({ silent: true });
+    els.terminalView.classList.add("hidden");
+    els.chatView.classList.remove("hidden");
+  }
+
   els.btnOpenTerminal.addEventListener("click", openTerminalView);
   els.btnBackChat.addEventListener("click", closeTerminalView);
   els.btnReloadTerminal.addEventListener("click", () => {
@@ -1078,6 +1084,7 @@
       mainBtn.addEventListener("click", () => {
         if (isDeleting || isRenaming) return;
         closeDrawer();
+        showChatView();
         sendWS({ type: "load_session", sessionId: s.sessionId, title: s.title });
       });
 
@@ -1252,6 +1259,7 @@
 
   function startNewChat() {
     closeDrawer();
+    showChatView();
     sendWS({ type: "new_session" });
   }
   els.btnNewChat.addEventListener("click", startNewChat);
