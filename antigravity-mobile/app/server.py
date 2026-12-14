@@ -15,6 +15,7 @@ from aiohttp import WSMsgType, web
 
 from acp_client import ACPClient
 from login_manager import LoginManager
+from settings_manager import SettingsError, SettingsManager
 
 logging.basicConfig(
     level=os.environ.get("LOG_LEVEL", "INFO").upper(),
@@ -49,12 +50,14 @@ async def _no_cache_static_middleware(
 def create_app(
     acp: ACPClient | None = None,
     ttyd_url: str | None = None,
+    settings: SettingsManager | None = None,
 ) -> web.Application:
     work_dir = os.environ.get("AGY_WORK_DIR", "/homeassistant")
     default_mode = os.environ.get("AGY_DEFAULT_MODE", "default")
     allow_turbo = os.environ.get("AGY_ALLOW_TURBO", "false").strip().lower() == "true"
     client = acp or ACPClient(cwd=work_dir, default_mode=default_mode, allow_turbo=allow_turbo)
     login_mgr = LoginManager()
+    settings_mgr = settings or SettingsManager(agy_command=[client._agy_binary()], env=client.env)
     if ttyd_url is None:
         ttyd_url = os.environ.get("TTYD_UPSTREAM", "http://127.0.0.1:7682")
     terminal_upstream = ttyd_url.rstrip("/")
@@ -66,6 +69,7 @@ def create_app(
     asset_version = _compute_asset_version()
     app["acp"] = client
     app["login_mgr"] = login_mgr
+    app["settings_mgr"] = settings_mgr
     app["ttyd_url"] = terminal_upstream
     app["websockets"] = set()
     app["http_client"] = None
@@ -181,7 +185,7 @@ def create_app(
                     except json.JSONDecodeError:
                         await send_json({"type": "error", "error": "Invalid JSON message"})
                         continue
-                    await _dispatch_ws_command(client, login_mgr, broadcast_all, send_json, data)
+                    await _dispatch_ws_command(client, login_mgr, broadcast_all, send_json, data, settings_mgr)
                 elif msg.type == WSMsgType.ERROR:
                     logger.warning("WebSocket closed with error: %s", ws.exception())
         finally:
@@ -307,9 +311,16 @@ async def _dispatch_ws_command(
     broadcast_all: Any,
     send_json: Any,
     data: dict[str, Any],
+    settings_mgr: SettingsManager | None = None,
 ) -> None:
     cmd = data.get("type")
     try:
+        if cmd in ("settings_get", "settings_update", "settings_action"):
+            if settings_mgr is None:
+                await send_json({"type": "error", "error": "Settings are not available"})
+                return
+            await _handle_settings_command(settings_mgr, send_json, cmd, data)
+            return
         if cmd == "sync":
             snap = client.snapshot()
             snap["login"] = login_mgr.snapshot()
@@ -411,6 +422,48 @@ async def _dispatch_ws_command(
     except Exception as exc:
         logger.warning("WS command %s error: %s", cmd, exc)
         await send_json({"type": "error", "error": str(exc)})
+
+
+async def _handle_settings_command(
+    mgr: SettingsManager,
+    send_json: Any,
+    cmd: str,
+    data: dict[str, Any],
+) -> None:
+    """Settings screen commands. Results always end with a fresh `settings_state`."""
+    message = ""
+    ok = True
+    try:
+        if cmd == "settings_update":
+            scope = data.get("scope")
+            patch = data.get("patch") or {}
+            if scope == "agy":
+                mgr.update_agy_settings(patch)
+                if list(patch.keys()) == ["model"]:
+                    message = "Saved default model. New chats will use it automatically."
+                else:
+                    message = "Saved to settings.json. Restart agy to apply."
+            elif scope == "addon":
+                await mgr.update_addon_options(patch)
+                message = "Saved. Restart the add-on to apply."
+            else:
+                raise SettingsError(f"Unknown settings scope: {scope}")
+        elif cmd == "settings_action":
+            message = await mgr.run_action(str(data.get("action") or ""), data.get("args") or {})
+    except SettingsError as exc:
+        ok = False
+        message = str(exc)
+    if cmd != "settings_get":
+        await send_json(
+            {
+                "type": "settings_result",
+                "ok": ok,
+                "message": message,
+                "requestId": data.get("requestId"),
+                "action": data.get("action") or data.get("scope"),
+            }
+        )
+    await send_json({"type": "settings_state", "settings": await mgr.snapshot()})
 
 
 def main() -> None:
