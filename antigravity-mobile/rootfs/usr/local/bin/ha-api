@@ -23,9 +23,26 @@ fi
 
 auth_curl() {
     curl -fsSL \
-        -H "Authorization: Bearer ${SUPERVISOR_TOKEN}" \
+        -K <(printf 'header = "Authorization: Bearer %s"\n' "${SUPERVISOR_TOKEN}") \
         -H "Content-Type: application/json" \
         "$@"
+}
+
+validate_dotted_id() {
+    local val="$1"
+    local label="$2"
+    if [[ ! "${val}" =~ ^[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+$ ]]; then
+        echo "Error: invalid ${label}: '${val}'" >&2
+        exit 1
+    fi
+}
+
+emit_states() {
+    if [ -f "${CACHE_FILE}" ]; then
+        cat "${CACHE_FILE}"
+    else
+        auth_curl "${API_BASE}/states" | jq -r '.[] | "\(.entity_id)\t\(.state)\t\(.attributes.friendly_name // "")"'
+    fi
 }
 
 format_tsv() {
@@ -92,6 +109,7 @@ shift || true
 case "${CMD}" in
     toggle)
         ENTITY="${1:?Error: entity_id required (e.g. ha-api toggle light.kitchen)}"
+        validate_dotted_id "${ENTITY}" "entity_id"
         DOMAIN="${ENTITY%%.*}"
         PAYLOAD=$(jq -n --arg ent "${ENTITY}" '{entity_id: $ent}')
         
@@ -119,7 +137,11 @@ case "${CMD}" in
 
     quick-call)
         TARGET="${1:?Error: domain.service required (e.g. ha-api quick-call light.turn_on light.living_room)}"
+        validate_dotted_id "${TARGET}" "domain.service"
         ENTITY="${2:-}"
+        if [ -n "${ENTITY}" ]; then
+            validate_dotted_id "${ENTITY}" "entity_id"
+        fi
         DOMAIN="${TARGET%%.*}"
         SERVICE="${TARGET#*.}"
         if [ -n "${ENTITY}" ]; then
@@ -148,29 +170,24 @@ case "${CMD}" in
 
         refresh_cache_if_needed
 
-        if [ -f "${CACHE_FILE}" ]; then
-            DATA_SRC="cat ${CACHE_FILE}"
-        else
-            DATA_SRC="auth_curl ${API_BASE}/states | jq -r '.[] | \"\(.entity_id)\t\(.state)\t\(.attributes.friendly_name // \"\")\"'"
-        fi
-
         if [ "${COMPACT_MODE}" -eq 1 ]; then
             if [ -n "${FILTER}" ]; then
-                eval "${DATA_SRC}" | awk -F'\t' -v f="${FILTER}" '$1 ~ f || $3 ~ f { printf "%-40s %s\n", $1, $2 }'
+                emit_states | awk -F'\t' -v f="${FILTER}" '$1 ~ f || $3 ~ f { printf "%-40s %s\n", $1, $2 }'
             else
-                eval "${DATA_SRC}" | awk -F'\t' '{ printf "%-40s %s\n", $1, $2 }'
+                emit_states | awk -F'\t' '{ printf "%-40s %s\n", $1, $2 }'
             fi
         else
             if [ -n "${FILTER}" ]; then
-                eval "${DATA_SRC}" | awk -F'\t' -v f="${FILTER}" '$1 ~ f || $3 ~ f' | format_tsv
+                emit_states | awk -F'\t' -v f="${FILTER}" '$1 ~ f || $3 ~ f' | format_tsv
             else
-                eval "${DATA_SRC}" | format_tsv
+                emit_states | format_tsv
             fi
         fi
         ;;
 
     state)
         ENTITY_ID="${1:?Error: entity_id required (e.g. ha-api state light.living_room)}"
+        validate_dotted_id "${ENTITY_ID}" "entity_id"
         auth_curl "${API_BASE}/states/${ENTITY_ID}" | jq .
         ;;
 
@@ -203,6 +220,7 @@ case "${CMD}" in
 
     call)
         TARGET="${1:?Error: domain.service required (e.g. light.turn_on)}"
+        validate_dotted_id "${TARGET}" "domain.service"
         PAYLOAD="${2:-{}}"
         DOMAIN="${TARGET%%.*}"
         SERVICE="${TARGET#*.}"

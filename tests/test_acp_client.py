@@ -1188,6 +1188,65 @@ for raw in sys.stdin:
             finally:
                 await client.stop()
 
+    async def test_artifacts_list_read_and_security_boundaries(self) -> None:
+        import os
+        import stat
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_home = Path(tmp) / "home"
+            brain_dir = tmp_home / ".gemini" / "antigravity-cli" / "brain" / "sess-art"
+            brain_dir.mkdir(parents=True)
+
+            (brain_dir / "plan.md").write_text("# Plan\n\nAll good.\n", encoding="utf-8")
+            (brain_dir / "plan.md.metadata.json").write_text(
+                json.dumps({"summary": "My plan summary", "requestFeedback": True, "userFacing": True}),
+                encoding="utf-8",
+            )
+            (brain_dir / "preview.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
+            (brain_dir / "evil.svg").write_text("<svg onload=alert(1)></svg>", encoding="utf-8")
+            (brain_dir / ".secret.md").write_text("hidden", encoding="utf-8")
+            outside = Path(tmp) / "outside.md"
+            outside.write_text("outside secret", encoding="utf-8")
+            os.symlink(outside, brain_dir / "link.md")
+
+            meta_file = Path(tmp) / "meta.json"
+            client = ACPClient(cwd="/tmp", meta_path=meta_file, env={"HOME": str(tmp_home)})
+
+            # Listing skips dotfiles, metadata.json, symlinks, and .svg
+            listed = client.list_artifacts("sess-art")
+            names = {a["name"]: a for a in listed["artifacts"]}
+            self.assertEqual(set(names.keys()), {"plan.md", "preview.png"})
+            self.assertEqual(names["plan.md"]["summary"], "My plan summary")
+            self.assertTrue(names["plan.md"]["requestFeedback"])
+            self.assertEqual(names["preview.png"]["kind"], "image")
+
+            # Reading valid markdown artifact works
+            art = client.read_artifact("plan.md", "sess-art")
+            self.assertEqual(art["kind"], "markdown")
+            self.assertIn("# Plan", art["content"])
+            self.assertFalse(art["truncated"])
+
+            # Image resolver allows PNG and blocks SVG, markdown, symlinks, and traversal
+            img_path, mime = client.resolve_artifact_image("sess-art", "preview.png")
+            self.assertEqual(mime, "image/png")
+            self.assertEqual(img_path.name, "preview.png")
+            for bad in ("evil.svg", "plan.md", "../outside.md", "link.md", ".secret.md", "plan.md.metadata.json"):
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    client.resolve_artifact_image("sess-art", bad)
+            for bad_read in ("../outside.md", "link.md", ".secret.md", "plan.md.metadata.json", "evil.svg"):
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    client.read_artifact(bad_read, "sess-art")
+
+            # load_session validates session ID
+            with self.assertRaises(ValueError):
+                await client.load_session("../bad-id")
+
+            # _save_session_meta writes 0600 permissions
+            client._session_meta["sess-art"] = {"pinned": True}
+            client._save_session_meta()
+            self.assertEqual(stat.S_IMODE(meta_file.stat().st_mode), 0o600)
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

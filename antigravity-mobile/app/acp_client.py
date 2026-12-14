@@ -22,6 +22,20 @@ EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 _SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{1,127}$")
 _BEARER_TOKEN_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"']+")
+_ARTIFACT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
+_ARTIFACT_IMAGE_TYPES: dict[str, str] = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+}
+_ARTIFACT_TEXT_EXTS: set[str] = {
+    ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".log", ".csv",
+    ".py", ".js", ".ts", ".sh", ".css", ".html", ".xml", ".toml", ".ini",
+    ".diff", ".patch",
+}
+MAX_ARTIFACT_TEXT_BYTES = 256 * 1024
 
 # Bounds to prevent oversized WebSocket frames (HA Ingress ~4 MiB proxy limit)
 # and mobile WebView freezes when resuming large CLI conversations.
@@ -492,10 +506,147 @@ class ACPClient:
         try:
             self.meta_path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self.meta_path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self._session_meta, indent=2) + "\n", encoding="utf-8")
+            payload = json.dumps(self._session_meta, indent=2) + "\n"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(payload)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+            os.chmod(tmp, 0o600)
             os.replace(tmp, self.meta_path)
         except Exception as exc:
             logger.warning("Failed saving session metadata %s: %s", self.meta_path, exc)
+
+    def _brain_dir(self, session_id: str) -> Path:
+        sid = (session_id or "").strip()
+        if not _SESSION_ID_RE.match(sid):
+            raise ValueError("Invalid session ID")
+        home = ((self.env or {}).get("HOME") or os.environ.get("HOME") or str(Path.home())).strip()
+        return Path(home) / ".gemini" / "antigravity-cli" / "brain" / sid
+
+    @staticmethod
+    def _read_artifact_metadata(path: Path) -> dict[str, Any]:
+        meta_path = path.parent / f"{path.name}.metadata.json"
+        if not meta_path.is_file() or meta_path.is_symlink():
+            return {}
+        try:
+            loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+            return loaded if isinstance(loaded, dict) else {}
+        except Exception:
+            return {}
+
+    def _safe_artifact_path(self, session_id: str, name: str) -> tuple[str, Path]:
+        sid = (session_id or "").strip()
+        clean_name = (name or "").strip()
+        if (
+            not _ARTIFACT_NAME_RE.match(clean_name)
+            or ".." in clean_name
+            or clean_name.endswith(".metadata.json")
+            or ".resolved" in clean_name
+        ):
+            raise ValueError("Invalid artifact filename")
+        brain_dir = self._brain_dir(sid)
+        if not brain_dir.is_dir():
+            raise FileNotFoundError("No artifacts found for this conversation")
+        target = brain_dir / clean_name
+        if target.is_symlink() or not target.is_file():
+            raise FileNotFoundError(f"Artifact not found: {clean_name}")
+        if target.resolve().parent != brain_dir.resolve():
+            raise ValueError("Invalid artifact path")
+        return sid, target
+
+    def list_artifacts(self, session_id: str | None = None) -> dict[str, Any]:
+        sid = (session_id or self.active_session_id or "").strip()
+        if not sid:
+            return {"sessionId": "", "artifacts": []}
+        brain_dir = self._brain_dir(sid)
+        if not brain_dir.is_dir():
+            return {"sessionId": sid, "artifacts": []}
+
+        brain_resolved = brain_dir.resolve()
+        items: list[dict[str, Any]] = []
+        for entry in brain_dir.iterdir():
+            name = entry.name
+            if (
+                name.startswith(".")
+                or name.endswith(".metadata.json")
+                or ".resolved" in name
+                or ".." in name
+                or not _ARTIFACT_NAME_RE.match(name)
+                or entry.is_symlink()
+                or not entry.is_file()
+            ):
+                continue
+            try:
+                if entry.resolve().parent != brain_resolved:
+                    continue
+                st = entry.stat()
+            except OSError:
+                continue
+
+            ext = entry.suffix.lower()
+            if ext in _ARTIFACT_IMAGE_TYPES:
+                kind = "image"
+            elif ext in (".md", ".markdown"):
+                kind = "markdown"
+            elif ext in _ARTIFACT_TEXT_EXTS:
+                kind = "text"
+            else:
+                continue
+
+            meta = self._read_artifact_metadata(entry)
+            items.append(
+                {
+                    "name": name,
+                    "kind": kind,
+                    "size": st.st_size,
+                    "mtime": st.st_mtime,
+                    "updatedAt": str(meta.get("updatedAt") or ""),
+                    "summary": str(meta.get("summary") or "")[:400],
+                    "requestFeedback": bool(meta.get("requestFeedback", False)),
+                    "userFacing": bool(meta.get("userFacing", True)),
+                }
+            )
+
+        items.sort(key=lambda x: (-float(x.get("mtime") or 0), x["name"]))
+        return {"sessionId": sid, "artifacts": items}
+
+    def read_artifact(self, name: str, session_id: str | None = None) -> dict[str, Any]:
+        sid = (session_id or self.active_session_id or "").strip()
+        sid, target = self._safe_artifact_path(sid, name)
+        st = target.stat()
+        ext = target.suffix.lower()
+        meta = self._read_artifact_metadata(target)
+        base_info: dict[str, Any] = {
+            "sessionId": sid,
+            "name": target.name,
+            "size": st.st_size,
+            "mtime": st.st_mtime,
+            "updatedAt": str(meta.get("updatedAt") or ""),
+            "summary": str(meta.get("summary") or "")[:400],
+            "requestFeedback": bool(meta.get("requestFeedback", False)),
+            "path": str(target),
+        }
+        if ext in _ARTIFACT_IMAGE_TYPES:
+            return {**base_info, "kind": "image", "mimeType": _ARTIFACT_IMAGE_TYPES[ext]}
+        if ext in _ARTIFACT_TEXT_EXTS:
+            with target.open("rb") as f:
+                raw = f.read(MAX_ARTIFACT_TEXT_BYTES + 1)
+            truncated = len(raw) > MAX_ARTIFACT_TEXT_BYTES
+            text = raw[:MAX_ARTIFACT_TEXT_BYTES].decode("utf-8", errors="replace")
+            kind = "markdown" if ext in (".md", ".markdown") else "text"
+            return {**base_info, "kind": kind, "content": text, "truncated": truncated}
+        raise ValueError(f"Unsupported artifact file type: {ext or '(none)'}")
+
+    def resolve_artifact_image(self, session_id: str, name: str) -> tuple[Path, str]:
+        _, target = self._safe_artifact_path(session_id, name)
+        ext = target.suffix.lower()
+        mime = _ARTIFACT_IMAGE_TYPES.get(ext)
+        if not mime:
+            raise ValueError("Only raster image artifacts can be served inline")
+        return target.resolve(), mime
 
     def _custom_title(self, session_id: str | None) -> str | None:
         if not session_id:
@@ -1458,6 +1609,10 @@ class ACPClient:
             return sessions
 
     async def load_session(self, session_id: str, title: str | None = None) -> dict[str, Any]:
+        sid = (session_id or "").strip()
+        if not _SESSION_ID_RE.match(sid):
+            raise ValueError("Invalid session ID")
+        session_id = sid
         async with self._session_lock:
             await self.ensure_connected()
             self._unread_sessions.discard(session_id)

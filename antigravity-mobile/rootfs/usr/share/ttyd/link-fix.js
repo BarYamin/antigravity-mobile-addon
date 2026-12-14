@@ -63,6 +63,7 @@
     lastOpenAt = now;
 
     const fullUrl = resolveWrappedUrl(url);
+    if (!/^https?:\/\//i.test(fullUrl)) return null;
     const a = document.createElement("a");
     a.href = fullUrl;
     a.target = "_blank";

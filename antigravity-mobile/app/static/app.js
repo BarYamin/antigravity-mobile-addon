@@ -747,6 +747,12 @@
         }
         renderLocalCommandResult(msg);
         break;
+      case "artifacts_list":
+        renderArtifactsList(msg);
+        break;
+      case "artifact_content":
+        if (msg.artifact) renderArtifactContent(msg.artifact);
+        break;
       case "settings_state":
         state.settings.data = msg.settings || null;
         state.settings.busy = {};
@@ -2065,6 +2071,13 @@
     root.querySelectorAll(".md-file-link").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const filePath = btn.getAttribute("data-file-path") || btn.textContent || "";
+        const artMatch = filePath.match(
+          /\/brain\/([A-Za-z0-9][A-Za-z0-9_-]{1,127})\/([A-Za-z0-9][A-Za-z0-9._-]{0,199})(?:#.*)?$/
+        );
+        if (artMatch && !artMatch[2].endsWith(".metadata.json") && !artMatch[2].includes("..")) {
+          openArtifactDetail(artMatch[2], artMatch[1]);
+          return;
+        }
         try {
           await navigator.clipboard.writeText(filePath);
           showToast("Copied " + filePath);
@@ -2194,6 +2207,14 @@
     if (!state.attachments.length && text.startsWith("/")) {
       const cmdToken = text.slice(1).split(/\s+/)[0].toLowerCase();
       const rest = text.slice(1 + cmdToken.length).trim();
+      if (cmdToken === "artifact" || cmdToken === "artifacts") {
+        els.promptInput.value = "";
+        autoResizeInput();
+        hideSlashPopover();
+        updateSendEnabled();
+        runLocalSlashCommand("artifact", rest);
+        return;
+      }
       const localCmd = localSlashCommands.find((c) => c.name === cmdToken);
       if (localCmd && !rest) {
         els.promptInput.value = "";
@@ -2236,6 +2257,7 @@
 
   // Slash command menu (Local instant menus + ACP skills/workflows + HA shortcuts)
   const localSlashCommands = [
+    { name: "artifact", description: "View artifacts produced in this conversation", tag: "app", instant: true },
     { name: "usage", description: "Show account quota usage & reset timers", tag: "app", instant: true },
     { name: "model", description: "Open model & thinking level selector", tag: "app", instant: true },
     { name: "mode", description: "Open execution mode selector", tag: "app", instant: true },
@@ -2286,7 +2308,16 @@
     }
   });
 
-  function runLocalSlashCommand(name) {
+  function runLocalSlashCommand(name, arg = "") {
+    if (name === "artifact" || name === "artifacts") {
+      const targetName = String(arg || "").trim();
+      if (targetName) {
+        openArtifactDetail(targetName, state.sessionId);
+      } else {
+        openArtifactsModal(state.sessionId);
+      }
+      return;
+    }
     if (name === "new" || name === "clear") {
       startNewChat();
       return;
@@ -2331,6 +2362,188 @@
       );
       sendWS({ type: "run_local_command", command: name });
     }
+  }
+
+  function formatByteSize(bytes) {
+    const n = Number(bytes || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function openArtifactsModal(sessionId) {
+    openInfoModal(
+      "Conversation Artifacts",
+      `<p class="modal-muted">Loading artifacts…</p>`,
+      { refreshCmd: "artifact" }
+    );
+    sendWS({ type: "list_artifacts", sessionId: sessionId || state.sessionId || "" });
+  }
+
+  function openArtifactDetail(name, sessionId) {
+    openInfoModal(
+      name,
+      `<p class="modal-muted">Loading ${escapeHtml(name)}…</p>`,
+      { refreshCmd: null }
+    );
+    sendWS({ type: "get_artifact", name, sessionId: sessionId || state.sessionId || "" });
+  }
+
+  function renderArtifactsList(msg) {
+    const items = Array.isArray(msg.artifacts) ? msg.artifacts : [];
+    const sid = msg.sessionId || state.sessionId || "";
+    const wrap = document.createElement("div");
+    wrap.className = "artifacts-list";
+
+    if (!items.length) {
+      const empty = document.createElement("p");
+      empty.className = "modal-muted";
+      empty.textContent = "No artifacts have been produced in this conversation yet.";
+      wrap.appendChild(empty);
+      openInfoModal("Conversation Artifacts", wrap, { refreshCmd: "artifact" });
+      return;
+    }
+
+    items.forEach((a) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.className = "artifact-row";
+      row.addEventListener("click", () => openArtifactDetail(a.name, sid));
+
+      const top = document.createElement("div");
+      top.className = "artifact-row-top";
+
+      const badge = document.createElement("span");
+      badge.className = `artifact-kind artifact-kind-${a.kind || "text"}`;
+      badge.textContent = a.kind === "image" ? "IMG" : a.kind === "markdown" ? "MD" : "TXT";
+      top.appendChild(badge);
+
+      const title = document.createElement("span");
+      title.className = "artifact-name";
+      title.textContent = a.name;
+      top.appendChild(title);
+
+      if (a.requestFeedback) {
+        const fb = document.createElement("span");
+        fb.className = "artifact-feedback-pill";
+        fb.textContent = "Needs feedback";
+        top.appendChild(fb);
+      }
+
+      row.appendChild(top);
+
+      if (a.summary) {
+        const sum = document.createElement("div");
+        sum.className = "artifact-summary";
+        sum.textContent = a.summary;
+        row.appendChild(sum);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "artifact-meta";
+      const parts = [formatByteSize(a.size)];
+      if (a.mtime) {
+        try {
+          parts.push(new Date(a.mtime * 1000).toLocaleString());
+        } catch (_) {}
+      }
+      meta.textContent = parts.join(" · ");
+      row.appendChild(meta);
+
+      wrap.appendChild(row);
+    });
+
+    openInfoModal(`Artifacts (${items.length})`, wrap, { refreshCmd: "artifact" });
+  }
+
+  function renderArtifactContent(art) {
+    const wrap = document.createElement("div");
+    wrap.className = "artifact-viewer";
+
+    const bar = document.createElement("div");
+    bar.className = "artifact-toolbar";
+
+    const backBtn = document.createElement("button");
+    backBtn.type = "button";
+    backBtn.className = "secondary-btn compact";
+    backBtn.textContent = "← All artifacts";
+    backBtn.addEventListener("click", () => openArtifactsModal(art.sessionId));
+    bar.appendChild(backBtn);
+
+    const actions = document.createElement("div");
+    actions.className = "artifact-toolbar-actions";
+
+    if (art.kind !== "image" && typeof art.content === "string") {
+      const copyRaw = document.createElement("button");
+      copyRaw.type = "button";
+      copyRaw.className = "secondary-btn compact";
+      copyRaw.textContent = "Copy raw";
+      copyRaw.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(art.content);
+          showToast("Copied artifact text");
+        } catch {
+          showToast("Copy unavailable");
+        }
+      });
+      actions.appendChild(copyRaw);
+    }
+
+    if (art.path) {
+      const copyPath = document.createElement("button");
+      copyPath.type = "button";
+      copyPath.className = "secondary-btn compact";
+      copyPath.textContent = "Copy path";
+      copyPath.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(art.path);
+          showToast("Copied " + art.path);
+        } catch {
+          showToast(art.path);
+        }
+      });
+      actions.appendChild(copyPath);
+    }
+
+    bar.appendChild(actions);
+    wrap.appendChild(bar);
+
+    if (art.summary) {
+      const sum = document.createElement("div");
+      sum.className = "artifact-detail-summary";
+      sum.textContent = art.summary;
+      wrap.appendChild(sum);
+    }
+
+    if (art.truncated) {
+      const note = document.createElement("div");
+      note.className = "artifact-truncated-note";
+      note.textContent = "Large artifact truncated to 256 KB for mobile preview.";
+      wrap.appendChild(note);
+    }
+
+    if (art.kind === "image") {
+      const img = document.createElement("img");
+      img.className = "artifact-image";
+      img.alt = art.name || "Artifact image";
+      img.src =
+        `./api/artifact-file?session=${encodeURIComponent(art.sessionId || "")}` +
+        `&name=${encodeURIComponent(art.name || "")}`;
+      wrap.appendChild(img);
+    } else if (art.kind === "markdown") {
+      const mdBox = document.createElement("div");
+      mdBox.className = "msg-assistant artifact-md-view";
+      mdBox.innerHTML = renderMarkdown(art.content || "");
+      wireCopyButtons(mdBox);
+      wrap.appendChild(mdBox);
+    } else {
+      const pre = document.createElement("pre");
+      pre.className = "info-pre";
+      pre.textContent = art.content || "";
+      wrap.appendChild(pre);
+    }
+
+    openInfoModal(art.name || "Artifact", wrap, { refreshCmd: null });
   }
 
   function renderLocalCommandResult(msg) {

@@ -11,6 +11,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG BUILD_ARCH=amd64
 ARG TTYD_VERSION=1.7.7
 ARG HA_CLI_VERSION=4.32.0
+ARG YQ_VERSION=v4.45.4
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
@@ -63,11 +64,11 @@ RUN case "${BUILD_ARCH}" in \
         aarch64) YQ_ARCH="arm64" ;; \
         *) YQ_ARCH="amd64" ;; \
     esac \
-    && curl -fsSL "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_${YQ_ARCH}" -o /usr/local/bin/yq \
+    && curl -fsSL "https://github.com/mikefarah/yq/releases/download/${YQ_VERSION}/yq_linux_${YQ_ARCH}" -o /usr/local/bin/yq \
     && chmod +x /usr/local/bin/yq
 
 # Install yamllint & requests for HA YAML checks and ha-api
-RUN pip3 install --no-cache-dir --break-system-packages yamllint requests
+RUN pip3 install --no-cache-dir --break-system-packages yamllint==1.37.1 requests==2.32.3
 
 # Pre-install Antigravity CLI (`agy`) and keep a bundled fallback in /usr/local/bin/agy
 RUN (curl -fsSL https://antigravity.google/cli/install.sh -o /tmp/agy-install.sh \

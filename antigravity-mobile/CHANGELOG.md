@@ -2,6 +2,22 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.3.0
+- **Dedicated Settings Screen & Default-Off Permission Presets** ([#3](https://github.com/BarYamin/antigravity-mobile-addon/pull/3) by @domgrimm):
+  - Added a full in-app **Settings** view (`/settings` or drawer footer) managing `agy` defaults (`model`, `runningLightSpeed`, `allowNonWorkspaceAccess`, `additionalDirectories`, `trustedWorkspaces`, `permissions.allow`), session controls (*Use this model for new chats*), integrations (MCP servers, plugins, bundled harness), add-on options, remote control, conversation compaction/cleanup, and account/quota status
+  - Added default-off **Quick presets** for common Home Assistant workflows (workspace read/write, read-only HA queries, device control/reloads, strictly read-only shell inspection, and HA MCP tools)
+  - Kept `allow_turbo_mode`, `enable_terminal_tab`, and `stdio` MCP registration strictly gated by Home Assistant App Configuration, with `0o600` atomic file writes
+- **Conversation Artifacts Viewer (`/artifact`)**:
+  - Added zero-token `/artifact` (and `/artifact <filename>`) command to browse and preview Markdown, text, and raster image artifacts produced in the active conversation (`brain/<session_id>/`), including `.metadata.json` summaries and `Needs feedback` pills
+  - Tapping a chat `file://` badge that points to a conversation artifact now opens it directly in the viewer
+  - Enforced strict regex validation, symlink/path-traversal rejection, 256 KB text cap, and raster-only inline serving (no SVG) via `./api/artifact-file`
+- **Comprehensive Security Hardening**:
+  - Shell-escaped (`printf '%q'`) and locked `/etc/profile.d/antigravity-ha.sh` to `0600` in `00-setup-antigravity.sh`; enforced atomic `0o600` writes for `settings.json`, `mcp_config.json`, and `session_meta.json`
+  - Added Ingress peer-IP middleware in `server.py` (restricting port `7681` to Home Assistant Ingress `172.30.32.2` and loopback when running inside HA), `X-Content-Type-Options: nosniff`, strict `Content-Security-Policy`, and non-dict JSON WebSocket guards
+  - Removed `eval` from `ha-api`, moved `SUPERVISOR_TOKEN` out of `curl` process arguments (`-K <(...)`) in `ha-api` and `session_start.sh`, and validated dotted entity/service identifiers
+  - Hardened `pre_edit_backup.sh` with `realpath -m` canonicalization, `0700` `/data/backups`, and exclusions for secrets/auth files
+  - Added `https?://` scheme validation in `ttyd` `link-fix.js`, `_SESSION_ID_RE` validation on `load_session`, single-line OAuth code sanitization & 64 KB output buffer cap in `login_manager.py`, and pinned `YQ_VERSION`, `yamllint`, and `requests` in `Dockerfile`
+
 ## 1.2.3
 - **Fixed iOS HA Ingress safe-area gap** ([#1](https://github.com/BarYamin/antigravity-mobile-addon/pull/1) by @domgrimm): Eliminated the redundant ~59px top and bottom safe-area padding inside Home Assistant's Ingress iframe while preserving full notch/home-indicator insets in Kiosk Mode and standalone windows
 - **Fixed default model/effort & mode sync** ([#2](https://github.com/BarYamin/antigravity-mobile-addon/pull/2) by @domgrimm):

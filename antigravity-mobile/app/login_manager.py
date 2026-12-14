@@ -143,8 +143,8 @@ class LoginManager:
         on_success: SuccessFn | None = None,
     ) -> dict[str, Any]:
         """Submit the pasted OAuth code or callback URL to the running login PTY."""
-        trimmed = (code or "").strip()
-        if not trimmed:
+        trimmed = (code or "").strip().splitlines()[0].strip() if (code or "").strip() else ""
+        if not trimmed or len(trimmed) > 4096:
             self.error = "Paste the authorization code or callback URL first."
             await broadcast({"type": "login_update", "login": self.snapshot()})
             return self.snapshot()
@@ -230,7 +230,7 @@ class LoginManager:
                 if not chunk:
                     break
                 text = chunk.decode("utf-8", errors="replace")
-                self._output_buffer += text
+                self._output_buffer = (self._output_buffer + text)[-65536:]
 
                 if not self.url:
                     cleaned = self._clean_output(self._output_buffer)

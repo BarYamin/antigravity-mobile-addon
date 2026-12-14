@@ -63,8 +63,11 @@ class TestAddonPackaging(unittest.TestCase):
             ADDON / "rootfs/etc/services.d/web/finish",
             ADDON / "rootfs/etc/services.d/ttyd/run",
             ADDON / "rootfs/etc/services.d/ttyd/finish",
+            ADDON / "rootfs/usr/local/bin/ha-api",
             ADDON / "rootfs/usr/local/bin/prepare-ttyd-ui",
             ADDON / "rootfs/usr/local/bin/terminal-entrypoint",
+            ADDON / "harness/hooks/pre_edit_backup.sh",
+            ADDON / "harness/hooks/session_start.sh",
         ]
         for script in scripts:
             self.assertTrue(script.is_file(), f"Missing {script}")

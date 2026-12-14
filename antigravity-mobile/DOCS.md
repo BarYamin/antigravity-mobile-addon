@@ -59,9 +59,11 @@ Prebuilt multi-architecture Docker images (**`amd64`** & **`aarch64`**) are publ
 Type `/` (or tap the **`/`** button next to the composer) to open the searchable command menu:
 
 ### Built-In Client & CLI Menus (Zero LLM Tokens)
+- **`/artifact`** (or `/artifact <filename>`) — Browse and preview Markdown, text, and image artifacts produced in the current conversation (tapping artifact `file://` links in chat also opens the viewer directly).
 - **`/usage`** — Opens the live Quota & Usage modal with progress bars and reset timers (powered by `agy usage --json`).
-- **`/model`** — Opens the drawer and focuses the Model & Thinking Level selector.
-- **`/mode`** — Opens the drawer and focuses the Execution Mode selector.
+- **`/settings`** — Opens the full Settings view for `agy` defaults, default-off Home Assistant permission presets, MCP/plugin integrations, and add-on options.
+- **`/model`** — Opens the session settings screen for Model & Thinking Level.
+- **`/mode`** — Opens the session settings screen for Execution Mode.
 - **`/conversations`** — Opens the drawer and focuses the conversation search/switcher.
 - **`/new`** / **`/clear`** — Starts a fresh conversation.
 - **`/mcp`** — Lists configured MCP servers (`agy mcp list`).

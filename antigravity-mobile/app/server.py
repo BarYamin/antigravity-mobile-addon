@@ -36,12 +36,42 @@ def _compute_asset_version() -> str:
     return h.hexdigest()[:10]
 
 
+_INGRESS_ALLOWED_PEERS = frozenset({
+    "172.30.32.2",
+    "::ffff:172.30.32.2",
+    "127.0.0.1",
+    "::1",
+    "::ffff:127.0.0.1",
+})
+
+_INDEX_CSP = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline'; "
+    "img-src 'self' data: blob:; "
+    "connect-src 'self' ws: wss:; "
+    "frame-src 'self'; "
+    "object-src 'none'; "
+    "base-uri 'self'"
+)
+
+
 @web.middleware
-async def _no_cache_static_middleware(
+async def _security_and_cache_middleware(
     request: web.Request,
     handler: Any,
 ) -> web.StreamResponse:
+    if (
+        os.environ.get("SUPERVISOR_TOKEN", "").strip()
+        and os.environ.get("AGY_ALLOW_NON_INGRESS", "").strip().lower() != "true"
+    ):
+        remote = (request.remote or "").strip()
+        if remote and remote not in _INGRESS_ALLOWED_PEERS:
+            logger.warning("Blocked non-Ingress request from %s to %s", remote, request.path)
+            raise web.HTTPForbidden(text="Forbidden: Home Assistant Ingress only")
+
     resp = await handler(request)
+    resp.headers.setdefault("X-Content-Type-Options", "nosniff")
     if request.path.startswith("/static/"):
         resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
     return resp
@@ -64,7 +94,7 @@ def create_app(
 
     app = web.Application(
         client_max_size=20 * 1024 * 1024,
-        middlewares=[_no_cache_static_middleware],
+        middlewares=[_security_and_cache_middleware],
     )
     asset_version = _compute_asset_version()
     app["acp"] = client
@@ -128,7 +158,30 @@ def create_app(
         return web.Response(
             text=html,
             content_type="text/html",
-            headers={"Cache-Control": "no-cache, no-store, must-revalidate"},
+            headers={
+                "Cache-Control": "no-cache, no-store, must-revalidate",
+                "Content-Security-Policy": _INDEX_CSP,
+            },
+        )
+
+    async def handle_artifact_file(request: web.Request) -> web.StreamResponse:
+        sid = (request.query.get("session") or client.active_session_id or "").strip()
+        name = (request.query.get("name") or "").strip()
+        if not sid or not name:
+            raise web.HTTPBadRequest(text="Missing session or name")
+        try:
+            file_path, mime = client.resolve_artifact_image(sid, name)
+        except ValueError as exc:
+            raise web.HTTPBadRequest(text=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise web.HTTPNotFound(text=str(exc)) from exc
+        return web.FileResponse(
+            path=file_path,
+            headers={
+                "Content-Type": mime,
+                "Cache-Control": "no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
         )
 
     async def handle_health(_request: web.Request) -> web.Response:
@@ -184,6 +237,9 @@ def create_app(
                         data = json.loads(msg.data)
                     except json.JSONDecodeError:
                         await send_json({"type": "error", "error": "Invalid JSON message"})
+                        continue
+                    if not isinstance(data, dict):
+                        await send_json({"type": "error", "error": "WebSocket payload must be a JSON object"})
                         continue
                     await _dispatch_ws_command(client, login_mgr, broadcast_all, send_json, data, settings_mgr)
                 elif msg.type == WSMsgType.ERROR:
@@ -297,6 +353,7 @@ def create_app(
 
     app.router.add_get("/", handle_index)
     app.router.add_get("/api/health", handle_health)
+    app.router.add_get("/api/artifact-file", handle_artifact_file)
     app.router.add_get("/ws", handle_ws)
     app.router.add_static("/static", STATIC_DIR, show_index=False)
     app.router.add_route("*", "/terminal", handle_terminal_proxy)
@@ -388,6 +445,18 @@ async def _dispatch_ws_command(
                 return
             result = await client.run_cli_info(sub)
             await send_json({"type": "local_command_result", **result})
+        elif cmd == "list_artifacts":
+            sid = str(data.get("sessionId") or "").strip() or None
+            result = client.list_artifacts(session_id=sid)
+            await send_json({"type": "artifacts_list", **result})
+        elif cmd == "get_artifact":
+            name = str(data.get("name") or "").strip()
+            if not name:
+                await send_json({"type": "error", "error": "Missing artifact name"})
+                return
+            sid = str(data.get("sessionId") or "").strip() or None
+            result = client.read_artifact(name=name, session_id=sid)
+            await send_json({"type": "artifact_content", "artifact": result})
         elif cmd == "prompt":
             res = await client.send_prompt(
                 text=str(data.get("text") or ""),

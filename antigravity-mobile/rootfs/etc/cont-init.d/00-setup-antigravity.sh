@@ -12,6 +12,7 @@ mkdir -p /data/.gemini/config
 mkdir -p /data/.gemini/antigravity-cli
 mkdir -p /data/.local/bin
 mkdir -p /data/backups
+chmod 700 /data/backups
 mkdir -p /root/.local
 
 if [ ! -L /root/.gemini ]; then
@@ -31,6 +32,7 @@ fi
 # (HA OS AppArmor/seccomp blocks nested user namespaces and causes socket resets)
 python3 - <<'PY' || true
 import json
+import os
 from pathlib import Path
 
 cfg_path = Path("/data/.gemini/antigravity-cli/settings.json")
@@ -44,7 +46,18 @@ if cfg_path.exists():
         data = {}
 if data.get("enableTerminalSandbox") is not False:
     data["enableTerminalSandbox"] = False
-    cfg_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp_path = cfg_path.with_suffix(".json.tmp")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=2) + "\n")
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+    os.chmod(tmp_path, 0o600)
+    tmp_path.replace(cfg_path)
+elif cfg_path.exists():
+    os.chmod(cfg_path, 0o600)
 PY
 
 # 2. Install or update Antigravity CLI (`agy`) safely
@@ -124,7 +137,13 @@ def save_cfg() -> None:
     data["mcpServers"] = servers
     cfg_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = cfg_path.with_suffix(".json.tmp")
-    tmp_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=2) + "\n")
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     os.chmod(tmp_path, 0o600)
     tmp_path.replace(cfg_path)
 
@@ -230,23 +249,29 @@ if [ -d "/homeassistant" ]; then
     fi
 fi
 
-cat <<EOF > /etc/profile.d/antigravity-ha.sh
-export PATH="/root/.local/bin:/usr/local/bin:\${PATH}"
-export SUPERVISOR_TOKEN="${SUPERVISOR_TOKEN:-}"
-export HASSIO_TOKEN="${SUPERVISOR_TOKEN:-}"
-export HA_AUTO_BACKUP="${AUTO_BACKUP_VAL}"
-export AGY_DEFAULT_MODE="${EXEC_MODE_VAL}"
-export AGY_ALLOW_TURBO="${ALLOW_TURBO_VAL:-false}"
-export AGY_WORK_DIR="${WORK_DIR_VAL}"
-export AGY_ENABLE_TERMINAL="${TERMINAL_TAB_VAL}"
-EOF
+(
+    umask 077
+    {
+        echo 'export PATH="/root/.local/bin:/usr/local/bin:${PATH}"'
+        printf 'export SUPERVISOR_TOKEN=%q\n' "${SUPERVISOR_TOKEN:-}"
+        printf 'export HASSIO_TOKEN=%q\n' "${SUPERVISOR_TOKEN:-}"
+        printf 'export HA_AUTO_BACKUP=%q\n' "${AUTO_BACKUP_VAL}"
+        printf 'export AGY_DEFAULT_MODE=%q\n' "${EXEC_MODE_VAL}"
+        printf 'export AGY_ALLOW_TURBO=%q\n' "${ALLOW_TURBO_VAL:-false}"
+        printf 'export AGY_WORK_DIR=%q\n' "${WORK_DIR_VAL}"
+        printf 'export AGY_ENABLE_TERMINAL=%q\n' "${TERMINAL_TAB_VAL}"
+        if [ -n "${GEMINI_API_KEY_VAL}" ] && [ "${GEMINI_API_KEY_VAL}" != "null" ]; then
+            printf 'export GEMINI_API_KEY=%q\n' "${GEMINI_API_KEY_VAL}"
+        fi
+    } > /etc/profile.d/antigravity-ha.sh.tmp
+    chmod 600 /etc/profile.d/antigravity-ha.sh.tmp
+    mv -f /etc/profile.d/antigravity-ha.sh.tmp /etc/profile.d/antigravity-ha.sh
+)
 
 if [ -n "${GEMINI_API_KEY_VAL}" ] && [ "${GEMINI_API_KEY_VAL}" != "null" ]; then
-    echo "export GEMINI_API_KEY=\"${GEMINI_API_KEY_VAL}\"" >> /etc/profile.d/antigravity-ha.sh
     bashio::log.info "Configured GEMINI_API_KEY from add-on settings."
 else
     bashio::log.info "Using interactive Google OAuth credentials stored in /data/.gemini."
 fi
 
-chmod +x /etc/profile.d/antigravity-ha.sh
 bashio::log.info "Antigravity Mobile initialization complete."

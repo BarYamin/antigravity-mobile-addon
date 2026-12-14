@@ -63,7 +63,8 @@ Instead of wrapping a terminal emulator as the primary interface, it connects di
 - **Photo & screenshot attachments**: Upload up to 4 images directly from your phone camera/gallery.
 
 ### Session Management & Controls
-- **Full conversation drawer**: Search, resume, **📌 Pin / Unpin**, **✏️ Rename** (inline, persisted in `/data/session_meta.json`), and **Delete** (2-tap inline confirmation via `agy conversations clean --yes <id>`) — with collapsible **Session Controls** and **Tools & Settings** panels to maximize list space.
+- **Full conversation drawer**: Search, resume, **📌 Pin / Unpin**, **✏️ Rename** (inline, persisted in `/data/session_meta.json`), and **Delete** (2-tap inline confirmation via `agy conversations clean --yes <id>`), plus direct **Settings** and **Terminal** links in the drawer footer.
+- **Dedicated Settings screen & default-off permission presets**: Manage default model/effort, session controls, default-off Home Assistant allow-rule presets (`permissions.allow`), MCP servers, plugins, conversation compaction/cleanup, and add-on options — while keeping `allow_turbo_mode` and `enable_terminal_tab` gated in Home Assistant's App Configuration.
 - **Non-blocking background sessions & live badges**: Switching away from and back to a running conversation keeps it working uninterrupted in the background without cancellation, displaying **`● Needs input`** (amber), **`● Working`** (cyan), and **`● Ready`** (green) badges in the drawer and on the **☰** button.
 - **Large-conversation safe loading**: Automatically truncates oversized historical tool outputs (8 KB/field), caps initial `state_sync` frames safely under HA Ingress's ~4 MiB WebSocket limit, and provides on-demand **"Load earlier messages"** pagination while keeping the full session loaded in Antigravity's model context.
 - **Live session controls**: Switch **Model**, **Thinking Level**, and **Execution Mode** (`Default`, `Accept Edits`, `Plan`, plus opt-in **`⚡ Turbo`**), and monitor context window usage.
@@ -72,7 +73,9 @@ Instead of wrapping a terminal emulator as the primary interface, it connects di
 ### Slash Menus & Keyboard Navigation
 - **Full `/` command menu** combining built-in client menus, native `agy` CLI commands, all ACP skills/workflows (`/compact`, `/plan`, `/goal`, `/grill-me`, `/boost`, `/swarm`, `/ha-*`), and HA shortcuts (`/status`, `/debug`, `/reload`, `/toggle`).
 - **Zero-token local menus**:
+  - **`/artifact`** — Browse and preview Markdown, text, and image artifacts produced in the current conversation (tapping artifact `file://` badges in chat also opens them directly).
   - **`/usage`** — Live Quota & Usage modal with progress bars and reset countdowns for Gemini + Claude/GPT limits (`agy usage --json`).
+  - **`/settings`** — Full settings view for `agy` defaults, permission presets, integrations, and add-on options.
   - **`/mcp`**, **`/plugins`**, **`/changelog`**, **`/help`** — Instant scrollable info sheets.
   - **`/model`**, **`/mode`**, **`/conversations`**, **`/new`**, **`/clear`**, **`/terminal`**, **`/restart`** — Direct UI actions.
 - **Full keyboard support**: `↑`/`↓` to navigate the `/` menu, `Enter` to run/insert, `Tab` to autocomplete, and `Esc` to close popovers, modals, or the drawer.
