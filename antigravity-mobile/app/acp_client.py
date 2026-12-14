@@ -13,6 +13,7 @@ import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -34,6 +35,10 @@ INITIAL_SYNC_MAX_ITEMS = 80
 INITIAL_SYNC_MAX_BYTES = 900_000
 HISTORY_PAGE_MAX_ITEMS = 60
 HISTORY_PAGE_MAX_BYTES = 500_000
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _truncate_str(text: str, limit: int = MAX_FIELD_CHARS) -> str:
@@ -1059,9 +1064,13 @@ class ACPClient:
                 self._mark_asks_answered(st)
                 if session_id:
                     self._awaiting_input_sessions.discard(session_id)
-                self._append_text_item("user", text, state=st)
+                ts = None if self._loading_session_id == session_id else _utc_now_iso()
+                item_ts = self._append_text_item("user", text, state=st, timestamp=ts)
                 if should_broadcast:
-                    await self._broadcast({"type": "user_chunk", "text": text})
+                    payload: dict[str, Any] = {"type": "user_chunk", "text": text}
+                    if item_ts:
+                        payload["timestamp"] = item_ts
+                    await self._broadcast(payload)
             return
 
         if kind == "agent_thought_chunk":
@@ -1077,9 +1086,13 @@ class ACPClient:
             content = update.get("content") or {}
             text = content.get("text", "") if content.get("type") == "text" else ""
             if text:
-                self._append_text_item("assistant", text, state=st)
+                ts = None if self._loading_session_id == session_id else _utc_now_iso()
+                item_ts = self._append_text_item("assistant", text, state=st, timestamp=ts)
                 if should_broadcast:
-                    await self._broadcast({"type": "assistant_chunk", "text": text})
+                    payload = {"type": "assistant_chunk", "text": text}
+                    if item_ts:
+                        payload["timestamp"] = item_ts
+                    await self._broadcast(payload)
             return
 
         if kind in ("tool_call", "tool_call_update"):
@@ -1134,16 +1147,28 @@ class ACPClient:
             if item.get("type") == "tool_call" and item.get("toolCallId")
         }
 
-    def _append_text_item(self, role: str, text: str, state: SessionState | None = None) -> None:
+    def _append_text_item(
+        self,
+        role: str,
+        text: str,
+        state: SessionState | None = None,
+        timestamp: str | None = None,
+    ) -> str | None:
         st = state or self._active_state()
         if st.timeline and st.timeline[-1].get("type") == role:
             combined = st.timeline[-1]["text"] + text
             if len(combined) > MAX_TEXT_ITEM_CHARS:
                 combined = _truncate_str(combined, MAX_TEXT_ITEM_CHARS)
             st.timeline[-1]["text"] = combined
-        else:
-            st.timeline.append({"type": role, "text": _truncate_str(text, MAX_TEXT_ITEM_CHARS)})
-            self._trim_timeline(st)
+            if timestamp and role in ("user", "assistant") and not st.timeline[-1].get("timestamp"):
+                st.timeline[-1]["timestamp"] = timestamp
+            return st.timeline[-1].get("timestamp")
+        item: dict[str, Any] = {"type": role, "text": _truncate_str(text, MAX_TEXT_ITEM_CHARS)}
+        if timestamp and role in ("user", "assistant"):
+            item["timestamp"] = timestamp
+        st.timeline.append(item)
+        self._trim_timeline(st)
+        return item.get("timestamp")
 
     def _extract_steps_update(
         self,
@@ -1525,6 +1550,7 @@ class ACPClient:
                     timeout=90.0,
                 )
                 self._apply_session_metadata(res, fallback_session_id=session_id)
+                _artifacts.backfill_timeline_timestamps(session_id, st.timeline, env=self.env)
             except Exception:
                 self._session_states.pop(session_id, None)
                 raise
@@ -1750,7 +1776,7 @@ class ACPClient:
         self._awaiting_input_sessions.discard(sid)
 
         # Record user turn immediately in timeline and notify clients
-        user_item: dict[str, Any] = {"type": "user", "text": text}
+        user_item: dict[str, Any] = {"type": "user", "text": text, "timestamp": _utc_now_iso()}
         if images:
             user_item["images"] = [
                 {"mimeType": img.get("mimeType", "image/jpeg"), "name": img.get("name", "image")}

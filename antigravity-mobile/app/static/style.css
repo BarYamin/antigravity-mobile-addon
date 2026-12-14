@@ -926,11 +926,14 @@ body {
   background: var(--user-bubble);
   border: 1px solid var(--user-border);
   color: var(--user-text);
-  padding: 11px 14px;
+  padding: 10px 14px 8px;
   border-radius: var(--user-radius);
   word-break: break-word;
-  white-space: pre-wrap;
   font-size: 15px;
+}
+
+.msg-user-text {
+  white-space: pre-wrap;
 }
 
 .msg-user-images {
@@ -956,6 +959,23 @@ body {
   padding: var(--assistant-pad);
   word-break: break-word;
   overflow-x: hidden;
+}
+
+.msg-time {
+  display: block;
+  text-align: right;
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-faint);
+  user-select: none;
+}
+
+.msg-user .msg-time {
+  color: var(--user-text);
+  opacity: 0.72;
+  margin-top: 4px;
 }
 
 .msg-assistant > :first-child {
