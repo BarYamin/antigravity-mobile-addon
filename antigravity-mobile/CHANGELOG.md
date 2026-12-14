@@ -2,6 +2,12 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.6.0-beta.1
+- **Conversation Artifact & Scratch File Downloads**:
+  - Added 1-tap **Download** buttons in `/artifact` (both per-row and in the viewer toolbar) plus a mobile **Share** button (via Web Share API when supported) for saving to Files/Photos
+  - Extended `/artifact` and clickable chat `file://` badges to cover both conversation artifacts (`brain/<session_id>/`) and scratch files (`brain/<session_id>/scratch/`), including binary artifacts (`.pdf`, `.zip`, `.csv`, `.svg`, audio/video, etc.)
+  - Enforced strict path/symlink containment, extension allowlist, 50 MB download cap, `Content-Type: application/octet-stream`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store` (inline raster image preview remains strictly raster-only)
+
 ## 1.5.0-beta.1
 - **Message Timestamps**:
   - Added subtle local-time timestamps in the bottom-right corner of user and agent text bubbles (operation steps, reasoning cards, and plans remain clean without timestamps)
