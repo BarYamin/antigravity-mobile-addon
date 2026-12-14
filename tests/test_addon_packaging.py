@@ -129,6 +129,43 @@ class TestAddonPackaging(unittest.TestCase):
 
         self.assertEqual(len(all_rules), len(set(all_rules)))
 
+    def test_optional_theme_registry_and_minimal_theme_assets(self) -> None:
+        import json
+
+        fonts_dir = ADDON / "app/static/fonts"
+        for name in (
+            "OFL.txt",
+            "ibm-plex-sans-latin-var.woff2",
+            "ibm-plex-mono-latin-400.woff2",
+            "ibm-plex-mono-latin-500.woff2",
+        ):
+            self.assertTrue((fonts_dir / name).is_file(), f"Missing bundled font file: {name}")
+
+        css = (ADDON / "app/static/style.css").read_text(encoding="utf-8")
+        js = (ADDON / "app/static/app.js").read_text(encoding="utf-8")
+
+        self.assertIn("--bg: #111318;", css)
+        self.assertIn("--accent: #38bdf8;", css)
+        self.assertIn('[data-ui-theme="minimal"]', css)
+        self.assertIn('[data-ui-theme="minimal"][data-theme="light"]', css)
+        self.assertIn('[data-ui-emoji="false"]', css)
+
+        m = re.search(r"const UI_THEMES = (\[.*?\]);", js, re.S)
+        self.assertIsNotNone(m, "UI_THEMES registry missing from app.js")
+        themes = json.loads(
+            subprocess.check_output(
+                ["node", "-e", f"console.log(JSON.stringify({m.group(1)}))"],
+                text=True,
+            )
+        )
+        self.assertGreaterEqual(len(themes), 2)
+        self.assertEqual(themes[0]["id"], "default")
+        self.assertTrue(themes[0]["emoji"])
+        minimal = next((t for t in themes if t["id"] == "minimal"), None)
+        self.assertIsNotNone(minimal)
+        self.assertFalse(minimal["emoji"])
+        self.assertIn('localStorage.getItem("agy_ui_theme")', js)
+
     def test_js_syntax_with_node(self) -> None:
         for js_file in [
             ADDON / "app/static/app.js",
