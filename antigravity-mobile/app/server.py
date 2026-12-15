@@ -244,7 +244,7 @@ def _forbidden_response(request: web.Request, *, terminal_only: bool = False) ->
             "<p>Access to Antigravity Mobile is restricted to Home Assistant administrators "
             "unless your user account is explicitly listed in <code>allowed_non_admin_users</code>.</p>"
             "<p>Ask a Home Assistant administrator to add your exact username or user ID in "
-            "Settings → Apps → Antigravity Beta → Configuration.</p></body></html>"
+            "Settings → Apps → Antigravity Mobile → Configuration.</p></body></html>"
         ),
     )
 
@@ -668,8 +668,14 @@ async def _dispatch_ws_command(
     cmd = data.get("type")
     try:
         if not is_admin:
-            if cmd in _ADMIN_ONLY_WS_COMMANDS or (
-                cmd == "set_mode" and str(data.get("modeId") or "").strip().lower() == "turbo"
+            if (
+                cmd in _ADMIN_ONLY_WS_COMMANDS
+                or (cmd == "set_mode" and str(data.get("modeId") or "").strip().lower() == "turbo")
+                or (
+                    cmd == "set_config"
+                    and str(data.get("configId") or "").strip().lower() == "mode"
+                    and str(data.get("value") or "").strip().lower() == "turbo"
+                )
             ):
                 await send_json({"type": "error", "error": "Administrator access is required for this action."})
                 return

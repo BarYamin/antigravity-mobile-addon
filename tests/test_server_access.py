@@ -27,6 +27,7 @@ class FakeACPClient:
         self.active_session_id = "s-1"
         self.restarted = 0
         self.modes_set: list[str] = []
+        self.configs_set: list[tuple[str, str]] = []
 
     def subscribe(self, _cb):
         return lambda: None
@@ -45,6 +46,9 @@ class FakeACPClient:
 
     async def set_mode(self, mode_id: str) -> None:
         self.modes_set.append(mode_id)
+
+    async def set_config_option(self, config_id: str, value: str) -> None:
+        self.configs_set.append((config_id, value))
 
     def snapshot(self) -> dict:
         return {
@@ -244,6 +248,8 @@ class IngressAccessControlTests(unittest.IsolatedAsyncioTestCase):
             {"type": "cancel_login"},
             {"type": "set_mode", "modeId": "turbo"},
             {"type": "set_mode", "modeId": "TURBO"},
+            {"type": "set_config", "configId": "mode", "value": "turbo"},
+            {"type": "set_config", "configId": "MODE", "value": "TURBO"},
         ]
         for payload in blocked_cmds:
             await ws.send_json(payload)
@@ -253,6 +259,7 @@ class IngressAccessControlTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(acp.restarted, 0)
         self.assertEqual(acp.modes_set, [])
+        self.assertEqual(acp.configs_set, [])
 
         # Standard safe mode changes still work for allowed non-admins
         await ws.send_json({"type": "set_mode", "modeId": "default"})
