@@ -2,6 +2,12 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.7.0-beta.2
+- **Hybrid ACP `/usage` & Live Session Token Metrics**:
+  - Uses `agy acp`'s native `/usage` command (~5× faster than spawning `agy usage --json`) whenever ACP is connected, advertises `usage`, and the active session is idle—without making a model call or polluting chat history
+  - Added a **This Session** card at the top of the `/usage` modal showing live **Context Window** usage (`used / size` + progress bar) and cumulative **Total tokens** (including resumed and forked sessions), while refreshing the live `usage_update` context meter across connected clients
+  - Automatically falls back to `agy usage --json` (enriched with cached context usage) when a turn is in flight, ACP is disconnected, or running an older `agy` CLI, and synchronizes concurrent user prompts cleanly while an internal `/usage` probe is in flight
+
 ## 1.7.0-beta.1
 - **Opt-In Per-User Non-Admin Allowlist & Restrictions** ([#7](https://github.com/BarYamin/antigravity-mobile-addon/pull/7) by @domgrimm):
   - Added an HA-Configuration-only `allowed_non_admin_users` allowlist (default `[]` = admins only) matching exact HA usernames or user IDs verified authoritatively via HA Core `config/auth/list` (failing closed when unavailable)
