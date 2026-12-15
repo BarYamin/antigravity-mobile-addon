@@ -2545,6 +2545,35 @@ a.primary-btn {
   40% { transform: scale(1.1); opacity: 1; }
 }
 
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+
+.session-loading {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 56px 20px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+.session-loading-spinner {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2.5px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: spin 0.75s linear infinite;
+}
+
+.session-loading-text {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+
 /* ==========================================================================
    Drawer footer: Settings and Terminal
    ========================================================================== */
