@@ -23,6 +23,7 @@ from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
 from app_integrations import AppIntegrationManager, validate_allowed_apps, validate_app_slug
+from notifier import normalize_notify_service
 
 logger = logging.getLogger("antigravity.settings")
 
@@ -49,6 +50,7 @@ ADDON_OPTION_TYPES: dict[str, Any] = {
     "allowed_non_admin_users": list,
     "allowed_apps": list,
     "per_user_chats": bool,
+    "notify_service": str,
     "gemini_api_key": str,
 }
 
@@ -346,6 +348,13 @@ class SettingsManager:
                 value = value.strip()
                 if key == "working_directory" and not value.startswith("/"):
                     raise SettingsError("working_directory must be an absolute path")
+                if key == "notify_service":
+                    slug = normalize_notify_service(value)
+                    if value and not slug:
+                        raise SettingsError(
+                            "notify_service must be a notify service name like notify.mobile_app_pixel"
+                        )
+                    value = f"notify.{slug}" if slug else ""
             elif kind is list:
                 if key == "allowed_apps":
                     try:

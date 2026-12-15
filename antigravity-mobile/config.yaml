@@ -37,6 +37,7 @@ options:
   allowed_non_admin_users: []
   allowed_apps: []
   per_user_chats: false
+  notify_service: ""
   gemini_api_key: ""
 schema:
   agy_auto_update: bool
@@ -52,4 +53,5 @@ schema:
   allowed_apps:
     - str
   per_user_chats: bool
+  notify_service: str
   gemini_api_key: "password?"

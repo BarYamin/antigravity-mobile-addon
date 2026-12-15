@@ -664,6 +664,7 @@
           linkRow("CLI updates", addon.agy_auto_update === false ? "Manual" : "Automatic", "account", "agy_auto_update"),
           linkRow("Remote control", (d.remote || {}).active ? "On" : "Off", "account"),
           linkRow("Saved conversations", conv.count ? `${conv.count} · ${conv.size}` : "", "account"),
+          linkRow("Notifications", addon.notify_service || "Off", "account", "notify_service"),
           linkRow("Voice dictation", getVoiceInputEnabled() ? (isVoiceInputSupported() ? `On · ${getEffectiveVoiceLang()}` : "Unavailable") : "Off", "account"),
           linkRow(
             "Appearance",
@@ -1094,6 +1095,9 @@
         const v = takeDraft("api-key");
         if (v) addonUpdate({ gemini_api_key: v });
       };
+      const saveNotify = () => {
+        addonUpdate({ notify_service: takeDraft("notify-service") });
+      };
       const ageDraft = settingsDrafts["conv-age"] || "30d";
       const scheme = agy.colorScheme || "dark";
       const schemes = Array.from(new Set(["dark", "light", scheme]));
@@ -1188,6 +1192,31 @@
             confirmBtn("conv-clean", "Delete", () => settingsAction("conversations_clean", { olderThan: settingsDrafts["conv-age"] || "30d" }), { cls: "danger compact", busy: isBusy("conversations_clean") })
           )
         ),
+
+        setHeader("Notifications", "notify_service"),
+        setGroup(
+          h(
+            "div",
+            { class: "set-row set-field" },
+            labelBlock(
+              "Notify when a chat needs me",
+              "notify_service",
+              "Sends one Home Assistant notification when a turn finishes, fails, or waits for approval or an answer while no visible screen is viewing that chat."
+            ),
+            h(
+              "div",
+              { class: "set-inline" },
+              draftInput("notify-service", {
+                initial: addon.notify_service || "",
+                placeholder: "notify.mobile_app_your_phone",
+                disabled: !addon.available,
+                onEnter: saveNotify,
+              }),
+              btn("Save", saveNotify, { disabled: !addon.available })
+            )
+          )
+        ),
+        setNote("Leave empty to turn notifications off. Uses a Home Assistant notify service, for example notify.mobile_app_your_phone."),
 
         setHeader("Voice dictation"),
         setGroup(

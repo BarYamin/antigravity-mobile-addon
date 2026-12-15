@@ -32,6 +32,9 @@ configuration:
   per_user_chats:
     name: Separate Chats Per User
     description: "Give each Home Assistant user their own chat view, sidebar conversation list, /btw side questions, and artifact viewer UI (disabled by default = shared view). This is UI-level conversation separation only — not container, filesystem, or sandbox isolation. Users still share the same agy process, /homeassistant files, on-disk session storage, and Google account quota."
+  notify_service:
+    name: Completion Notifications (Optional)
+    description: "Home Assistant notify service to message when a chat finishes, fails, or waits for approval/an answer while nobody is viewing it, e.g. notify.mobile_app_your_phone. Leave empty to disable notifications."
   gemini_api_key:
     name: Gemini API Key (Optional)
     description: Leave empty to sign in interactively with your Google Account via the Terminal tab.

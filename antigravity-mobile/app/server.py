@@ -17,6 +17,7 @@ from aiohttp import WSMsgType, web
 
 from acp_client import ACPClient
 from login_manager import LoginManager
+from notifier import HANotifier
 from settings_manager import SettingsError, SettingsManager
 
 logging.basicConfig(
@@ -335,6 +336,28 @@ def create_app(
     app["terminal_websockets"] = {}
     app["http_client"] = None
 
+    if hasattr(client, "set_view_checker"):
+        if getattr(client, "notifier", None) is None:
+            client.notifier = HANotifier(
+                options_path=settings_mgr.options_path,
+                supervisor_url=settings_mgr.supervisor_url,
+                supervisor_token=settings_mgr.supervisor_token or os.environ.get("SUPERVISOR_TOKEN", "").strip() or None,
+            )
+        # A session counts as viewed only while some connected client shows it and is visible
+        # (a locked/backgrounded phone keeps its WebSocket open but should still get notified).
+        def _session_is_viewed(sid: str) -> bool:
+            if not sid:
+                return False
+            ctxs = list(app["ws_contexts"].values())
+            if app["per_user_state"]["active"]:
+                return any(
+                    ctx.get("visible", True) and (ctx.get("view") or {}).get("sid") == sid
+                    for ctx in ctxs
+                )
+            return client.active_session_id == sid and any(ctx.get("visible", True) for ctx in ctxs)
+
+        client.set_view_checker(_session_is_viewed)
+
     async def _close_terminal_entry(entry: dict[str, Any], *, code: int = 4003, reason: bytes = b"Admin access required") -> None:
         client_ws = entry.get("client_ws")
         if client_ws is not None and not client_ws.closed:
@@ -514,6 +537,11 @@ def create_app(
             elif app["user_active_sessions"].get(user_id) == prev:
                 app["user_active_sessions"].pop(user_id, None)
 
+        def _set_visible(visible: bool) -> None:
+            ctx = app["ws_contexts"].get(id(ws))
+            if ctx is not None:
+                ctx["visible"] = bool(visible)
+
         async def send_json(payload: dict[str, Any]) -> None:
             if not ws.closed:
                 try:
@@ -594,6 +622,8 @@ def create_app(
             "user_id": user_id,
             "is_admin": is_admin,
             "on_per_user_toggled": _on_per_user_toggled,
+            "visible": True,
+            "view": conn_view,
         }
 
         try:
@@ -652,6 +682,7 @@ def create_app(
                         per_user_state=app["per_user_state"],
                         get_user_sid=_get_user_sid,
                         set_user_sid=_set_user_sid,
+                        set_visible=_set_visible,
                     )
                 elif msg.type == WSMsgType.ERROR:
                     logger.warning("WebSocket closed with error: %s", ws.exception())
@@ -803,6 +834,7 @@ async def _dispatch_ws_command(
     per_user_state: dict[str, Any] | None = None,
     get_user_sid: Any = None,
     set_user_sid: Any = None,
+    set_visible: Any = None,
 ) -> None:
     cmd = data.get("type")
     per_user = bool((per_user_state or {}).get("active"))
@@ -828,6 +860,10 @@ async def _dispatch_ws_command(
             await _handle_settings_command(
                 settings_mgr, send_json, cmd, data, on_addon_updated=on_addon_updated
             )
+            return
+        if cmd == "set_visible":
+            if set_visible is not None:
+                set_visible(bool(data.get("visible", True)))
             return
         if cmd == "sync":
             if per_user:
@@ -1251,7 +1287,7 @@ async def _handle_settings_command(
                 await mgr.update_addon_options(patch)
                 if on_addon_updated is not None:
                     await on_addon_updated()
-                if patch and set(patch.keys()).issubset({"per_user_chats", "allowed_non_admin_users"}):
+                if patch and set(patch.keys()).issubset({"per_user_chats", "allowed_non_admin_users", "notify_service"}):
                     message = "Saved and applied."
                 else:
                     message = "Saved. Restart the add-on to apply."

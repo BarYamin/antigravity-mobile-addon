@@ -160,6 +160,7 @@ https://github.com/BarYamin/antigravity-mobile-addon#beta
 | `allowed_non_admin_users` | `[]` | HA-Config-only allowlist of trusted non-admin HA usernames or user IDs (empty = admins only; `/terminal`, settings changes, ACP restarts, sign-in, and `turbo` stay admin-only) |
 | `allowed_apps` | `[]` | Per-app allowlist (default off) enabling `ha-api app` controls and auto-MCP discovery for selected HA apps (e.g. ESPHome, `ha-mcp`) in **Settings → Connected apps** |
 | `per_user_chats` | `false` | Live-applied UI conversation separation per HA user (separate sidebar lists, per-device views, `/usage`, `/btw`, and artifacts; legacy unowned chats stay admin-only) |
+| `notify_service` | `""` | Optional Home Assistant notify service (e.g. `notify.mobile_app_your_phone`) messaged when a chat finishes, fails, or waits for approval/an answer while no visible screen is viewing it. Empty disables notifications |
 | `gemini_api_key` | `""` | Optional Gemini API key (leave empty for Google OAuth) |
 
 ---
