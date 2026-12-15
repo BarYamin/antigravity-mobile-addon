@@ -958,24 +958,33 @@
 
       const usageRows = [];
       if (usage && Array.isArray(usage.groups) && usage.groups.length) {
-        usage.groups.forEach((g) =>
-          (g.buckets || []).forEach((b) => {
+        usage.groups.forEach((g) => {
+          const buckets = Array.isArray(g.buckets) ? g.buckets : [];
+          if (!buckets.length && g.description) {
+            usageRows.push(
+              h("div", { class: "set-row" }, labelBlock(g.name || "Models", null, g.description))
+            );
+            return;
+          }
+          buckets.forEach((b) => {
             const left = Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction ?? 0) * 100)));
             const label = `${g.name || "Models"} · ${(b.name || b.window || "Limit").replace(/ Limit Remaining$/, "")}`;
+            const resetDesc = b.reset_time ? `Resets ${formatResetTime(b.reset_time)}` : b.reset_text || b.description || "";
             usageRows.push(
               h(
                 "div",
                 { class: "set-row set-meter" },
                 h("div", { class: "set-meter-top" }, h("span", { text: label }), h("span", { class: "set-mono-text muted", text: `${left}% left` })),
                 h("div", { class: "set-bar" }, h("div", { class: "set-bar-fill" + (left <= 20 ? " low" : ""), style: `width:${left}%` })),
-                b.reset_time ? h("span", { class: "set-desc", text: `Resets ${formatResetTime(b.reset_time)}` }) : null
+                resetDesc ? h("span", { class: "set-desc", text: resetDesc }) : null
               )
             );
-          })
-        );
-      } else {
+          });
+        });
+      }
+      if (!usageRows.length) {
         usageRows.push(
-          h("div", { class: "set-row set-empty", text: state.settings.usageLoading ? "Loading usage…" : usage && usage.text ? usage.text : "Usage not loaded." })
+          h("div", { class: "set-row set-empty", text: state.settings.usageLoading ? "Loading usage…" : usage && (usage.description || usage.text) ? (usage.description || usage.text) : "Usage not loaded." })
         );
       }
 

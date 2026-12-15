@@ -12,7 +12,7 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parents[1] / "antigravity-mobile" / "app"
 sys.path.insert(0, str(APP_DIR))
 
-from acp_client import ACPClient  # noqa: E402
+from acp_client import ACPClient, parse_acp_usage_markdown  # noqa: E402
 
 FAKE_ACP_SERVER = r"""
 import json, sys
@@ -1440,6 +1440,291 @@ for raw in sys.stdin:
             self.assertNotIn("timestamp", timeline[1])
             self.assertNotIn("timestamp", timeline[2])
             self.assertEqual(timeline[3].get("timestamp"), "2026-12-12T07:26:12Z")
+
+    def test_parse_acp_usage_markdown_standard_and_edge_cases(self) -> None:
+        sample = """### Session
+- Context: 42,150 / 1,048,576 tokens (4%)
+- Total tokens: 128,400 (input: 100,000, output: 28,400)
+- Cached tokens: 64,000
+
+### Quota
+- **Gemini Models**
+  - Weekly Limit Remaining: 87% (resets 2026-12-20 06:24 IST)
+  - Five Hour Limit Remaining: 99% (resets 2026-12-15 16:15 IST)
+- **Claude and GPT models**
+  - Weekly Limit Remaining: 100% (resets 2026-12-22 14:14 IST)
+- **Workspace Shared Pool**
+  - Managed by your organization administrator
+"""
+        parsed = parse_acp_usage_markdown(sample)
+        self.assertIsNotNone(parsed)
+        assert parsed is not None
+        self.assertEqual(parsed["source"], "acp")
+        self.assertEqual(parsed["session"]["context_used"], 42150)
+        self.assertEqual(parsed["session"]["context_size"], 1048576)
+        self.assertEqual(parsed["session"]["context_percent"], 4)
+        self.assertEqual(parsed["session"]["total_tokens"], 128400)
+        self.assertEqual(parsed["session"]["total_tokens_detail"], "input: 100,000, output: 28,400")
+        self.assertEqual(parsed["session"]["details"], [{"label": "Cached tokens", "value": "64,000"}])
+
+        self.assertEqual(len(parsed["groups"]), 3)
+        self.assertEqual(parsed["groups"][0]["name"], "Gemini Models")
+        self.assertEqual(len(parsed["groups"][0]["buckets"]), 2)
+        self.assertAlmostEqual(parsed["groups"][0]["buckets"][0]["remaining_fraction"], 0.87)
+        self.assertEqual(parsed["groups"][0]["buckets"][0]["reset_text"], "Resets 2026-12-20 06:24 IST")
+        self.assertEqual(parsed["groups"][2]["name"], "Workspace Shared Pool")
+        self.assertEqual(parsed["groups"][2]["buckets"], [])
+        self.assertIn("Managed by your organization", parsed["groups"][2]["description"])
+
+        # Unrecognized text returns None so callers fall back to CLI
+        self.assertIsNone(parse_acp_usage_markdown("Sorry, I cannot help with that."))
+        self.assertIsNone(parse_acp_usage_markdown(""))
+
+    async def test_acp_usage_preferred_when_idle_and_does_not_pollute_timeline(self) -> None:
+        fake_usage_server = r"""
+import json, sys
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "FakeAgy", "version": "1.5.31"}}})
+    elif method == "session/new":
+        sid = "sess-usage-1"
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": []}}})
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{"name": "usage", "description": "Show session token usage and account quota"}],
+                },
+            },
+        })
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        prompt_text = ((params.get("prompt") or [{}])[0]).get("text", "")
+        if prompt_text == "/usage":
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {"sessionId": sid, "update": {"sessionUpdate": "usage_update", "used": 25000, "size": 100000}},
+            })
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {
+                            "type": "text",
+                            "text": (
+                                "### Session\n"
+                                "- Context: 25,000 / 100,000 tokens (25%)\n"
+                                "- Total tokens: 61,500\n\n"
+                                "### Quota\n"
+                                "- **Gemini Models**\n"
+                                "  - Weekly Limit Remaining: 91% (resets 2026-12-20 06:24 IST)\n"
+                            ),
+                        },
+                    },
+                },
+            })
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        else:
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Normal reply"}},
+                },
+            })
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+"""
+        events: list[dict] = []
+
+        async def on_event(ev: dict) -> None:
+            events.append(ev)
+
+        failing_cli = [sys.executable, "-c", "import sys; sys.exit(99)"]
+        client = ACPClient(cwd="/tmp", command=[sys.executable, "-u", "-c", fake_usage_server])
+        client.subscribe(on_event)
+        try:
+            await client.start()
+            await client.new_session()
+            # Wait briefly for async available_commands_update notification
+            for _ in range(30):
+                if client._acp_supports_usage():
+                    break
+                await asyncio.sleep(0.02)
+            self.assertTrue(client._acp_supports_usage())
+
+            res = await client.run_cli_info("usage", cli_prefix=failing_cli)
+            self.assertEqual(res["command"], "usage")
+            self.assertEqual(res["data"]["source"], "acp")
+            self.assertEqual(res["data"]["session"]["context_used"], 25000)
+            self.assertEqual(res["data"]["session"]["context_size"], 100000)
+            self.assertEqual(res["data"]["session"]["total_tokens"], 61500)
+            self.assertEqual(res["data"]["groups"][0]["name"], "Gemini Models")
+            self.assertAlmostEqual(res["data"]["groups"][0]["buckets"][0]["remaining_fraction"], 0.91)
+
+            # Live context usage was updated and broadcast, while timeline stayed clean
+            self.assertEqual(client.usage, {"used": 25000, "size": 100000})
+            self.assertTrue(any(e.get("type") == "usage_update" for e in events))
+            self.assertFalse(any(e.get("type") == "assistant_chunk" for e in events))
+            self.assertEqual(client.snapshot()["timeline"], [])
+        finally:
+            await client.stop()
+
+    async def test_acp_usage_falls_back_to_cli_when_busy_or_unsupported(self) -> None:
+        cli_payload = json.dumps({
+            "response": "Gemini Models\tWeekly\t80%",
+            "command": {
+                "name": "usage",
+                "data": {
+                    "groups": [
+                        {
+                            "name": "Gemini Models",
+                            "buckets": [{"name": "Weekly Limit Remaining", "remaining_fraction": 0.8}],
+                        }
+                    ]
+                },
+            },
+        })
+        fake_cli = [sys.executable, "-c", f"print({cli_payload!r})"]
+
+        client = ACPClient(cwd="/tmp", command=[sys.executable, "-u", "-c", FAKE_ACP_SERVER])
+        try:
+            await client.start()
+            await client.new_session()
+            client.usage = {"used": 5000, "size": 50000}
+
+            # 1) FAKE_ACP_SERVER does not advertise `usage` -> falls back directly to CLI
+            self.assertFalse(client._acp_supports_usage())
+            res_unsupported = await client.run_cli_info("usage", cli_prefix=fake_cli)
+            self.assertEqual(res_unsupported["data"]["source"], "cli")
+            self.assertEqual(res_unsupported["data"]["groups"][0]["name"], "Gemini Models")
+            self.assertEqual(res_unsupported["data"]["session"]["context_used"], 5000)
+            self.assertEqual(res_unsupported["data"]["session"]["context_percent"], 10)
+
+            # 2) Even if `usage` IS advertised, when a turn is running on active session -> falls back to CLI
+            client.available_commands = [{"name": "usage", "description": "Show usage"}]
+            sid = client.active_session_id
+            assert sid is not None
+            blocker = asyncio.create_task(asyncio.sleep(5))
+            client._running_tasks[sid] = blocker
+            try:
+                res_busy = await client.run_cli_info("usage", cli_prefix=fake_cli)
+                self.assertEqual(res_busy["data"]["source"], "cli")
+                self.assertEqual(res_busy["data"]["groups"][0]["name"], "Gemini Models")
+            finally:
+                client._running_tasks.pop(sid, None)
+                blocker.cancel()
+                try:
+                    await blocker
+                except asyncio.CancelledError:
+                    pass
+        finally:
+            await client.stop()
+
+    async def test_send_prompt_waits_for_inflight_internal_usage_probe(self) -> None:
+        fake_slow_usage_server = r"""
+import json, sys, time
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "FakeAgy", "version": "1.5.31"}}})
+    elif method == "session/new":
+        sid = "sess-sync-1"
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": []}}})
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {"sessionUpdate": "available_commands_update", "availableCommands": [{"name": "usage"}]},
+            },
+        })
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        prompt_text = ((params.get("prompt") or [{}])[0]).get("text", "")
+        if prompt_text == "/usage":
+            time.sleep(0.15)
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": {"type": "text", "text": "### Session\n- Context: 10 / 100 tokens (10%)\n- Total tokens: 10\n"},
+                    },
+                },
+            })
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+        else:
+            send({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": sid,
+                    "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"Echo: {prompt_text}"}},
+                },
+            })
+            send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+"""
+        client = ACPClient(cwd="/tmp", command=[sys.executable, "-u", "-c", fake_slow_usage_server])
+        try:
+            await client.start()
+            await client.new_session()
+            for _ in range(30):
+                if client._acp_supports_usage():
+                    break
+                await asyncio.sleep(0.02)
+
+            usage_task = asyncio.create_task(client.run_cli_info("usage"))
+            await asyncio.sleep(0.03)
+            prompt_res = await client.send_prompt("Hello after usage")
+            usage_res = await usage_task
+
+            self.assertFalse(prompt_res["queued"])
+            self.assertEqual(usage_res["data"]["session"]["total_tokens"], 10)
+
+            sid = client.active_session_id
+            assert sid is not None
+            running = client._running_tasks.get(sid)
+            if running:
+                await asyncio.wait_for(running, timeout=3.0)
+
+            timeline = client.snapshot()["timeline"]
+            texts = [(i["type"], i["text"]) for i in timeline]
+            self.assertEqual(texts, [("user", "Hello after usage"), ("assistant", "Echo: Hello after usage")])
+        finally:
+            await client.stop()
 
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):

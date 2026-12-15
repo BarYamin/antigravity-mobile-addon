@@ -732,11 +732,12 @@
         break;
       }
       case "local_command_result":
-        if (msg.command === "usage" && state.settings.usageLoading) {
+        if (msg.command === "usage") {
+          const wasSettingsLoad = state.settings.usageLoading;
           state.settings.usageLoading = false;
           state.settings.usage = msg.data || { text: msg.text || "" };
           if (state.settings.page) renderSettings();
-          break;
+          if (wasSettingsLoad && state.activeInfoCommand !== "usage") break;
         }
         renderLocalCommandResult(msg);
         break;
@@ -2201,7 +2202,7 @@
   // Slash command menu (Local instant menus + ACP skills/workflows + HA shortcuts)
   const localSlashCommands = [
     { name: "artifact", description: "View artifacts produced in this conversation", tag: "app", instant: true },
-    { name: "usage", description: "Show account quota usage & reset timers", tag: "app", instant: true },
+    { name: "usage", description: "Show session tokens, context & account quota", tag: "app", instant: true },
     { name: "model", description: "Open model & thinking level selector", tag: "app", instant: true },
     { name: "mode", description: "Open execution mode selector", tag: "app", instant: true },
     { name: "settings", description: "Open settings for agy, this chat and the add-on", tag: "app", instant: true },
@@ -2320,8 +2321,106 @@
     if (cmd === "usage") {
       const wrap = document.createElement("div");
       wrap.className = "usage-modal-content";
-      const groups = msg.data && Array.isArray(msg.data.groups) ? msg.data.groups : [];
+      const data = msg.data && typeof msg.data === "object" ? msg.data : null;
+      const groups = data && Array.isArray(data.groups) ? data.groups : [];
+
+      let sessionInfo = data && data.session && typeof data.session === "object" ? data.session : null;
+      if (!sessionInfo && Number(state.usage.size || 0) > 0) {
+        const u = Number(state.usage.used || 0);
+        const s = Number(state.usage.size || 0);
+        sessionInfo = {
+          context_used: u,
+          context_size: s,
+          context_percent: Math.max(0, Math.min(100, Math.round((u / s) * 100))),
+        };
+      }
+
+      let renderedAny = false;
+
+      if (sessionInfo) {
+        const ctxSize = Number(sessionInfo.context_size || 0);
+        const ctxUsed = Number(sessionInfo.context_used || 0);
+        const hasTotal = sessionInfo.total_tokens !== undefined && sessionInfo.total_tokens !== null;
+        const details = Array.isArray(sessionInfo.details) ? sessionInfo.details : [];
+        if (ctxSize > 0 || hasTotal || details.length) {
+          renderedAny = true;
+          const sGrp = document.createElement("div");
+          sGrp.className = "usage-group";
+          const sHdr = document.createElement("div");
+          sHdr.className = "usage-group-title";
+          sHdr.textContent = "This Session";
+          sGrp.appendChild(sHdr);
+
+          if (ctxSize > 0) {
+            const usedPct =
+              sessionInfo.context_percent !== undefined && sessionInfo.context_percent !== null
+                ? Math.max(0, Math.min(100, Math.round(Number(sessionInfo.context_percent))))
+                : Math.max(0, Math.min(100, Math.round((ctxUsed / ctxSize) * 100)));
+            const lvl = usedPct >= 85 ? "low" : usedPct >= 60 ? "mid" : "high";
+            const row = document.createElement("div");
+            row.className = "usage-bucket";
+
+            const top = document.createElement("div");
+            top.className = "usage-bucket-top";
+            const label = document.createElement("span");
+            label.textContent = "Context Window";
+            const val = document.createElement("span");
+            val.className = "usage-bucket-pct " + lvl;
+            val.textContent = `${usedPct}%`;
+            top.append(label, val);
+
+            const bar = document.createElement("div");
+            bar.className = "usage-bucket-bar";
+            const fill = document.createElement("div");
+            fill.className = "usage-bucket-fill " + lvl;
+            fill.style.width = `${usedPct}%`;
+            bar.appendChild(fill);
+
+            const note = document.createElement("div");
+            note.className = "usage-bucket-note";
+            note.textContent = `${ctxUsed.toLocaleString()} / ${ctxSize.toLocaleString()} tokens`;
+
+            row.append(top, bar, note);
+            sGrp.appendChild(row);
+          }
+
+          if (hasTotal) {
+            const stat = document.createElement("div");
+            stat.className = "usage-stat-row";
+            const lbl = document.createElement("span");
+            lbl.textContent = "Total tokens";
+            const val = document.createElement("span");
+            val.className = "usage-stat-val";
+            val.textContent = Number(sessionInfo.total_tokens).toLocaleString();
+            stat.append(lbl, val);
+            sGrp.appendChild(stat);
+            if (sessionInfo.total_tokens_detail) {
+              const note = document.createElement("div");
+              note.className = "usage-bucket-note";
+              note.textContent = String(sessionInfo.total_tokens_detail);
+              sGrp.appendChild(note);
+            }
+          }
+
+          details.forEach((d) => {
+            if (!d || !d.label) return;
+            const stat = document.createElement("div");
+            stat.className = "usage-stat-row";
+            const lbl = document.createElement("span");
+            lbl.textContent = String(d.label);
+            const val = document.createElement("span");
+            val.className = "usage-stat-val";
+            val.textContent = String(d.value ?? "");
+            stat.append(lbl, val);
+            sGrp.appendChild(stat);
+          });
+
+          wrap.appendChild(sGrp);
+        }
+      }
+
       if (groups.length) {
+        renderedAny = true;
         groups.forEach((g) => {
           const grp = document.createElement("div");
           grp.className = "usage-group";
@@ -2358,7 +2457,7 @@
             bar.appendChild(fill);
 
             row.append(top, bar);
-            const resetNote = b.description || (b.reset_time ? `Resets ${formatResetTime(b.reset_time)}` : "");
+            const resetNote = b.description || b.reset_text || (b.reset_time ? `Resets ${formatResetTime(b.reset_time)}` : "");
             if (resetNote) {
               const note = document.createElement("div");
               note.className = "usage-bucket-note";
@@ -2369,13 +2468,17 @@
           });
           wrap.appendChild(grp);
         });
-        if (msg.data && msg.data.description) {
-          const foot = document.createElement("p");
-          foot.className = "usage-footnote";
-          foot.textContent = msg.data.description;
-          wrap.appendChild(foot);
-        }
-      } else {
+      }
+
+      if (data && data.description) {
+        renderedAny = true;
+        const foot = document.createElement("p");
+        foot.className = "usage-footnote";
+        foot.textContent = data.description;
+        wrap.appendChild(foot);
+      }
+
+      if (!renderedAny) {
         const pre = document.createElement("pre");
         pre.className = "info-pre";
         pre.textContent = msg.text || "No usage data available.";
