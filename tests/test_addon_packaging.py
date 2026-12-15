@@ -29,7 +29,7 @@ class TestAddonPackaging(unittest.TestCase):
         self.assertTrue(cfg["homeassistant_api"])
         self.assertTrue(cfg["hassio_api"])
         self.assertEqual(set(cfg["options"].keys()), set(cfg["schema"].keys()))
-        self.assertIs(cfg["options"].get("allow_non_admin_users"), False)
+        self.assertEqual(cfg["options"].get("allowed_non_admin_users"), [])
 
         trans = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(trans["configuration"].keys()), set(cfg["options"].keys()))

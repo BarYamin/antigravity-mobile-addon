@@ -92,6 +92,7 @@
     title: "New Chat",
     isRunning: false,
     modes: {},
+    isAdmin: true,
     allowTurbo: false,
     turboMode: false,
     configOptions: [],
@@ -536,13 +537,12 @@
         }
         if (state.settings.page) renderSettings();
         if (msg.error) {
-          showBanner(msg.error, {
-            isError: true,
-            actions: [
-              { label: "Reconnect", onClick: () => sendWS({ type: "restart_acp" }) },
-              { label: "Terminal", onClick: openTerminalView },
-            ],
-          });
+          const actions = [];
+          if (state.isAdmin !== false) {
+            actions.push({ label: "Reconnect", onClick: () => sendWS({ type: "restart_acp" }) });
+            actions.push({ label: "Terminal", onClick: openTerminalView });
+          }
+          showBanner(msg.error, { isError: true, actions });
         } else if (state.acpConnected) {
           hideBanner();
         }
@@ -552,10 +552,13 @@
         if (state.settings.page) renderSettings();
         showBanner("Sign in with Google to start chatting.", {
           isError: false,
-          actions: [
-            { label: "Sign in with Google", onClick: startGoogleLogin },
-            { label: "Terminal", onClick: openTerminalView },
-          ],
+          actions:
+            state.isAdmin === false
+              ? []
+              : [
+                  { label: "Sign in with Google", onClick: startGoogleLogin },
+                  { label: "Terminal", onClick: openTerminalView },
+                ],
         });
         break;
       case "login_update":
@@ -799,6 +802,10 @@
     state.waitingSessionIds = Array.isArray(s.waitingSessionIds) ? s.waitingSessionIds : [];
     state.unreadSessionIds = Array.isArray(s.unreadSessionIds) ? s.unreadSessionIds : [];
     state.modes = s.modes || {};
+    state.isAdmin = s.isAdmin !== false;
+    if (els.btnOpenTerminal) {
+      els.btnOpenTerminal.classList.toggle("hidden", !state.isAdmin);
+    }
     state.allowTurbo = Boolean(s.allowTurbo);
     state.turboMode = Boolean(s.turboMode);
     state.configOptions = s.configOptions || [];
@@ -829,19 +836,21 @@
 
     if (s.authRequired) {
       showBanner("Sign in with Google to start chatting.", {
-        actions: [
-          { label: "Sign in with Google", onClick: startGoogleLogin },
-          { label: "Terminal", onClick: openTerminalView },
-        ],
+        actions:
+          state.isAdmin === false
+            ? []
+            : [
+                { label: "Sign in with Google", onClick: startGoogleLogin },
+                { label: "Terminal", onClick: openTerminalView },
+              ],
       });
     } else if (s.lastError && !s.connected) {
-      showBanner(s.lastError, {
-        isError: true,
-        actions: [
-          { label: "Reconnect", onClick: () => sendWS({ type: "restart_acp" }) },
-          { label: "Terminal", onClick: openTerminalView },
-        ],
-      });
+      const actions = [];
+      if (state.isAdmin !== false) {
+        actions.push({ label: "Reconnect", onClick: () => sendWS({ type: "restart_acp" }) });
+        actions.push({ label: "Terminal", onClick: openTerminalView });
+      }
+      showBanner(s.lastError, { isError: true, actions });
     } else {
       hideBanner();
     }
@@ -909,7 +918,7 @@
         ? modeOpt.options
         : (state.modes.availableModes || []).map((m) => ({ value: m.id, name: m.name, description: m.description }));
     const modeOptions = rawModeOptions.map((m) => ({ ...m }));
-    if (state.allowTurbo && !modeOptions.some((m) => m.value === "turbo")) {
+    if (state.allowTurbo && state.isAdmin !== false && !modeOptions.some((m) => m.value === "turbo")) {
       modeOptions.push({ value: "turbo", name: uiLabel("⚡", "Turbo") });
     }
     const rawCurrentMode =
@@ -2190,10 +2199,18 @@
       return;
     }
     if (name === "terminal") {
+      if (state.isAdmin === false) {
+        showToast("Terminal access requires a Home Assistant administrator.");
+        return;
+      }
       openTerminalView();
       return;
     }
     if (name === "restart") {
+      if (state.isAdmin === false) {
+        showToast("Restarting ACP requires a Home Assistant administrator.");
+        return;
+      }
       showToast("Restarting ACP…");
       sendWS({ type: "restart_acp" });
       return;

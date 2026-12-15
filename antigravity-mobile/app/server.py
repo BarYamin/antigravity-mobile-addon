@@ -67,35 +67,44 @@ _INDEX_CSP = (
 )
 
 
-def _is_non_admin_allowed(settings_mgr: SettingsManager) -> bool:
-    """Return whether non-admin Home Assistant users may access the Ingress UI."""
+_ADMIN_ONLY_WS_COMMANDS = frozenset({
+    "settings_update",
+    "settings_action",
+    "restart_acp",
+    "start_login",
+    "submit_login_code",
+    "cancel_login",
+})
+
+
+def _allowed_non_admin_entries(settings_mgr: SettingsManager) -> set[str]:
+    """Return exact HA usernames / user IDs opted into allowed_non_admin_users."""
     addon_opts = settings_mgr.addon_options()
-    if "allow_non_admin_users" in addon_opts:
-        return bool(addon_opts["allow_non_admin_users"])
-    env_val = os.environ.get("AGY_ALLOW_NON_ADMIN")
-    if env_val is not None:
-        return env_val.strip().lower() == "true"
-    # Fail closed inside Home Assistant if the option is omitted; allow standalone local runs without Supervisor.
-    return not bool(settings_mgr.supervisor_token)
-
-
-def _groups_include_admin(groups_header: str) -> bool:
-    return ADMIN_GROUP_ID in {g.strip() for g in groups_header.split(",") if g.strip()}
+    raw: Any = addon_opts.get("allowed_non_admin_users")
+    if raw is None:
+        env_val = os.environ.get("AGY_ALLOWED_NON_ADMIN_USERS")
+        if env_val:
+            try:
+                raw = json.loads(env_val)
+            except json.JSONDecodeError:
+                raw = [part for part in env_val.split(",")]
+    if not isinstance(raw, list):
+        return set()
+    return {item.strip() for item in raw if isinstance(item, str) and item.strip()}
 
 
 def _user_dict_is_admin(user: dict[str, Any]) -> bool:
-    return bool(user.get("is_owner")) or (
-        bool(user.get("is_active", True)) and ADMIN_GROUP_ID in (user.get("group_ids") or [])
+    return bool(user.get("is_active", True)) and not bool(user.get("system_generated", False)) and (
+        bool(user.get("is_owner")) or ADMIN_GROUP_ID in (user.get("group_ids") or [])
     )
 
 
-async def _query_ha_user_is_admin(
+async def _fetch_ha_auth_users(
     http_client: aiohttp.ClientSession,
-    user_id: str,
     supervisor_token: str,
     ws_url: str,
-) -> bool | None:
-    """Fallback for older Supervisors that omit X-Remote-User-Groups: query HA Core config/auth/list."""
+) -> dict[str, dict[str, Any]] | None:
+    """Query Home Assistant Core WebSocket `config/auth/list` authoritatively."""
     try:
         async with asyncio.timeout(5):
             async with http_client.ws_connect(ws_url) as ws:
@@ -110,52 +119,121 @@ async def _query_ha_user_is_admin(
                 list_res = await ws.receive_json()
                 if not list_res.get("success") or not isinstance(list_res.get("result"), list):
                     return None
+                users_by_id: dict[str, dict[str, Any]] = {}
                 for user in list_res["result"]:
-                    if isinstance(user, dict) and user.get("id") == user_id:
-                        return _user_dict_is_admin(user)
-                return False
+                    if isinstance(user, dict):
+                        uid = str(user.get("id") or "").strip()
+                        if uid:
+                            users_by_id[uid] = user
+                return users_by_id
     except Exception as exc:
-        logger.debug("Could not verify admin status for %s via HA Core WS: %s", user_id, exc)
+        logger.debug("Could not query HA Core config/auth/list: %s", exc)
         return None
 
 
-async def _request_is_admin(request: web.Request, app: web.Application) -> bool:
-    """Verify whether the Ingress request belongs to a Home Assistant administrator."""
-    groups_hdr = request.headers.get("X-Remote-User-Groups")
-    if groups_hdr is not None:
-        return _groups_include_admin(groups_hdr)
-
-    user_id = (request.headers.get("X-Remote-User-Id") or "").strip()
-    if not user_id:
-        return False
-
-    cache: dict[str, tuple[bool, float]] = app.setdefault("admin_user_cache", {})
+async def _get_ha_auth_users(
+    app: web.Application,
+    *,
+    force_refresh: bool = False,
+) -> dict[str, dict[str, Any]] | None:
+    cache: dict[str, Any] = app.setdefault("auth_users_cache", {})
     now = time.monotonic()
-    cached = cache.get(user_id)
-    if cached is not None and cached[1] > now:
-        return cached[0]
+    cached_users = cache.get("users")
+    expires_at = float(cache.get("expires_at") or 0.0)
+    if not force_refresh and isinstance(cached_users, dict) and expires_at > now:
+        return cached_users
 
     settings_mgr: SettingsManager = app["settings_mgr"]
     http_client: aiohttp.ClientSession | None = app.get("http_client")
     token = settings_mgr.supervisor_token or os.environ.get("SUPERVISOR_TOKEN", "").strip()
-    if http_client and not http_client.closed and token:
-        result = await _query_ha_user_is_admin(http_client, user_id, token, app["ha_core_ws_url"])
-        if result is not None:
-            cache[user_id] = (result, now + _ADMIN_CACHE_TTL_S)
-            return result
+    if not http_client or http_client.closed or not token:
+        return None
 
-    return False
+    fetched = await _fetch_ha_auth_users(http_client, token, app["ha_core_ws_url"])
+    if fetched is not None:
+        cache["users"] = fetched
+        cache["expires_at"] = now + _ADMIN_CACHE_TTL_S
+        return fetched
+    return None
 
 
-def _forbidden_response(request: web.Request) -> web.Response:
+async def _resolve_user_by_id(
+    user_id: str,
+    app: web.Application,
+    *,
+    force_refresh: bool = False,
+) -> dict[str, Any] | None:
+    """Resolve authoritative user permissions for an Ingress user_id (fails closed inside HA)."""
+    settings_mgr: SettingsManager = app["settings_mgr"]
+    token = settings_mgr.supervisor_token or os.environ.get("SUPERVISOR_TOKEN", "").strip()
+    if not token:
+        # Standalone local runs outside Home Assistant have no Supervisor/Ingress proxy.
+        return {"user_id": user_id, "username": "", "is_admin": True, "allowed": True}
+
+    uid = (user_id or "").strip()
+    if not uid:
+        return None
+
+    users = await _get_ha_auth_users(app, force_refresh=force_refresh)
+    if users is None:
+        return None
+
+    user = users.get(uid)
+    if not user or user.get("is_active") is False or bool(user.get("system_generated", False)):
+        return None
+
+    is_admin = _user_dict_is_admin(user)
+    if is_admin:
+        return {
+            "user_id": uid,
+            "username": str(user.get("username") or "").strip(),
+            "is_admin": True,
+            "allowed": True,
+        }
+
+    username = str(user.get("username") or "").strip()
+    allowed_entries = _allowed_non_admin_entries(settings_mgr)
+    allowed = (uid in allowed_entries) or (bool(username) and username in allowed_entries)
+    return {
+        "user_id": uid,
+        "username": username,
+        "is_admin": False,
+        "allowed": allowed,
+    }
+
+
+async def _resolve_ingress_user(
+    request: web.Request,
+    app: web.Application,
+    *,
+    force_refresh: bool = False,
+) -> dict[str, Any] | None:
+    """Verify Ingress caller strictly via Supervisor-managed X-Remote-User-Id and HA Core auth list."""
+    user_id = (request.headers.get("X-Remote-User-Id") or "").strip()
+    return await _resolve_user_by_id(user_id, app, force_refresh=force_refresh)
+
+
+def _forbidden_response(request: web.Request, *, terminal_only: bool = False) -> web.Response:
     if (
         request.path == "/ws"
         or request.headers.get("Upgrade", "").lower() == "websocket"
         or "application/json" in request.headers.get("Accept", "")
     ):
-        return web.json_response(
-            {"error": "Administrator access is required to use Antigravity Mobile."},
+        msg = (
+            "Administrator access is required to use the Terminal tab."
+            if terminal_only
+            else "Administrator approval is required to use Antigravity Mobile."
+        )
+        return web.json_response({"error": msg}, status=403)
+    if terminal_only:
+        return web.Response(
             status=403,
+            content_type="text/html",
+            text=(
+                "<html><body style='font-family:system-ui;background:#0f1419;color:#e6edf3;padding:24px'>"
+                "<h3>Administrator access required</h3>"
+                "<p>Terminal access is restricted to Home Assistant administrators.</p></body></html>"
+            ),
         )
     return web.Response(
         status=403,
@@ -163,10 +241,10 @@ def _forbidden_response(request: web.Request) -> web.Response:
         text=(
             "<html><body style='font-family:system-ui;background:#0f1419;color:#e6edf3;padding:24px'>"
             "<h3>Administrator access required</h3>"
-            "<p>Non-admin access is currently disabled in Antigravity Mobile "
-            "(<code>allow_non_admin_users: false</code>).</p>"
-            "<p>Ask a Home Assistant administrator to enable <strong>Allow Non-Admin Users</strong> "
-            "in the app configuration if you need access.</p></body></html>"
+            "<p>Access to Antigravity Mobile is restricted to Home Assistant administrators "
+            "unless your user account is explicitly listed in <code>allowed_non_admin_users</code>.</p>"
+            "<p>Ask a Home Assistant administrator to add your exact username or user ID in "
+            "Settings → Apps → Antigravity Beta → Configuration.</p></body></html>"
         ),
     )
 
@@ -179,17 +257,19 @@ async def _ingress_access_middleware(
     if request.path == "/api/health":
         return await handler(request)
     app = request.app
-    if _is_non_admin_allowed(app["settings_mgr"]):
-        return await handler(request)
-    if await _request_is_admin(request, app):
-        return await handler(request)
+    auth = await _resolve_ingress_user(request, app)
     user_label = (
-        request.headers.get("X-Remote-User-Name")
-        or request.headers.get("X-Remote-User-Id")
+        request.headers.get("X-Remote-User-Id")
+        or request.headers.get("X-Remote-User-Name")
         or "unknown"
     )
-    logger.warning("Blocked non-admin Ingress request %s %s for user=%s", request.method, request.path, user_label)
-    return _forbidden_response(request)
+    if not auth or not auth["allowed"]:
+        logger.warning("Blocked unauthorized Ingress request %s %s for user=%s", request.method, request.path, user_label)
+        return _forbidden_response(request)
+    if (request.path == "/terminal" or request.path.startswith("/terminal/")) and not auth["is_admin"]:
+        logger.warning("Blocked non-admin terminal request %s %s for user=%s", request.method, request.path, user_label)
+        return _forbidden_response(request, terminal_only=True)
+    return await handler(request)
 
 
 @web.middleware
@@ -238,10 +318,45 @@ def create_app(
     app["settings_mgr"] = settings_mgr
     app["ttyd_url"] = terminal_upstream
     app["ha_core_ws_url"] = _HA_CORE_WS_URL
-    app["admin_user_cache"] = {}
+    app["auth_users_cache"] = {}
     app["websockets"] = set()
-    app["non_admin_websockets"] = set()
+    app["ws_contexts"] = {}
+    app["terminal_websockets"] = {}
     app["http_client"] = None
+
+    async def _close_terminal_entry(entry: dict[str, Any], *, code: int = 4003, reason: bytes = b"Admin access required") -> None:
+        client_ws = entry.get("client_ws")
+        if client_ws is not None and not client_ws.closed:
+            try:
+                await client_ws.close(code=code, message=reason)
+            except Exception:
+                pass
+        upstream_ws = entry.get("upstream_ws")
+        if upstream_ws is not None and not upstream_ws.closed:
+            try:
+                await upstream_ws.close()
+            except Exception:
+                pass
+
+    async def enforce_access_policy(*, force_refresh: bool = False) -> None:
+        if force_refresh:
+            await _get_ha_auth_users(app, force_refresh=True)
+        for ctx in list(app["ws_contexts"].values()):
+            ws_conn = ctx["ws"]
+            if ws_conn.closed:
+                continue
+            resolved = await _resolve_user_by_id(ctx["user_id"], app, force_refresh=False)
+            if not resolved or not resolved["allowed"] or resolved["is_admin"] != ctx["is_admin"]:
+                await ws_conn.close(code=4003, message=b"Access revoked")
+        for term_entry in list(app["terminal_websockets"].values()):
+            c_ws = term_entry["client_ws"]
+            if c_ws.closed:
+                continue
+            resolved = await _resolve_user_by_id(term_entry["user_id"], app, force_refresh=False)
+            if not resolved or not resolved["is_admin"]:
+                await _close_terminal_entry(term_entry)
+
+    app["enforce_access_policy"] = enforce_access_policy
 
     async def broadcast_all(payload: dict[str, Any]) -> None:
         for ws_conn in list(app["websockets"]):
@@ -272,6 +387,8 @@ def create_app(
             boot_task.cancel()
         for ws in list(app_inst["websockets"]):
             await ws.close(code=1001, message=b"Server shutting down")
+        for term_entry in list(app_inst["terminal_websockets"].values()):
+            await _close_terminal_entry(term_entry, code=1001, reason=b"Server shutting down")
         await login_mgr.cancel()
         await client.stop()
         http_client: aiohttp.ClientSession | None = app_inst.get("http_client")
@@ -339,18 +456,15 @@ def create_app(
     # ------------------------------------------------------------------
 
     async def handle_ws(request: web.Request) -> web.WebSocketResponse:
-        is_admin = await _request_is_admin(request, app)
+        auth = await _resolve_ingress_user(request, app)
+        if not auth or not auth["allowed"]:
+            raise web.HTTPForbidden(text="Forbidden")
+        is_admin = bool(auth["is_admin"])
+        user_id = str(auth.get("user_id") or "")
         ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=20 * 1024 * 1024)
         await ws.prepare(request)
         app["websockets"].add(ws)
-        if not is_admin:
-            app["non_admin_websockets"].add(ws)
-
-        async def _enforce_access_policy() -> None:
-            if not _is_non_admin_allowed(settings_mgr):
-                for non_admin_ws in list(app["non_admin_websockets"]):
-                    if not non_admin_ws.closed:
-                        await non_admin_ws.close(code=4003, message=b"Admin access required")
+        app["ws_contexts"][id(ws)] = {"ws": ws, "user_id": user_id, "is_admin": is_admin}
 
         async def send_json(payload: dict[str, Any]) -> None:
             if not ws.closed:
@@ -376,10 +490,17 @@ def create_app(
 
             snap = client.snapshot()
             snap["login"] = login_mgr.snapshot()
+            snap["isAdmin"] = is_admin
             await send_json({"type": "state_sync", "state": snap})
 
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
+                    current_auth = await _resolve_user_by_id(user_id, app)
+                    if not current_auth or not current_auth["allowed"]:
+                        await ws.close(code=4003, message=b"Access revoked")
+                        break
+                    is_admin = bool(current_auth["is_admin"])
+                    app["ws_contexts"][id(ws)]["is_admin"] = is_admin
                     try:
                         data = json.loads(msg.data)
                     except json.JSONDecodeError:
@@ -395,14 +516,15 @@ def create_app(
                         send_json,
                         data,
                         settings_mgr,
-                        on_addon_updated=_enforce_access_policy,
+                        on_addon_updated=lambda: enforce_access_policy(force_refresh=True),
+                        is_admin=is_admin,
                     )
                 elif msg.type == WSMsgType.ERROR:
                     logger.warning("WebSocket closed with error: %s", ws.exception())
         finally:
             unsubscribe()
+            app["ws_contexts"].pop(id(ws), None)
             app["websockets"].discard(ws)
-            app["non_admin_websockets"].discard(ws)
 
         return ws
 
@@ -436,14 +558,27 @@ def create_app(
                 if p.strip()
             ]
             protocols = tuple(requested_protos) if requested_protos else ("tty",)
+            term_user_id = (request.headers.get("X-Remote-User-Id") or "").strip()
             client_ws = web.WebSocketResponse(protocols=protocols, heartbeat=25.0)
             await client_ws.prepare(request)
 
             ws_url = target_url.replace("http://", "ws://", 1).replace("https://", "wss://", 1)
+            term_entry: dict[str, Any] = {
+                "client_ws": client_ws,
+                "upstream_ws": None,
+                "user_id": term_user_id,
+            }
+            app["terminal_websockets"][id(client_ws)] = term_entry
             try:
                 async with http_client.ws_connect(ws_url, protocols=protocols) as upstream_ws:
+                    term_entry["upstream_ws"] = upstream_ws
+
                     async def _client_to_upstream() -> None:
                         async for m in client_ws:
+                            current_auth = await _resolve_user_by_id(term_user_id, app)
+                            if not current_auth or not current_auth["is_admin"]:
+                                await _close_terminal_entry(term_entry)
+                                break
                             if m.type == WSMsgType.BINARY:
                                 await upstream_ws.send_bytes(m.data)
                             elif m.type == WSMsgType.TEXT:
@@ -471,6 +606,8 @@ def create_app(
                 logger.warning("Terminal WebSocket proxy failed: %s", exc)
                 if not client_ws.closed:
                     await client_ws.close(code=1011, message=b"Terminal unavailable")
+            finally:
+                app["terminal_websockets"].pop(id(client_ws), None)
             return client_ws
 
         # Standard HTTP request to ttyd
@@ -526,9 +663,16 @@ async def _dispatch_ws_command(
     data: dict[str, Any],
     settings_mgr: SettingsManager | None = None,
     on_addon_updated: Any = None,
+    is_admin: bool = True,
 ) -> None:
     cmd = data.get("type")
     try:
+        if not is_admin:
+            if cmd in _ADMIN_ONLY_WS_COMMANDS or (
+                cmd == "set_mode" and str(data.get("modeId") or "").strip().lower() == "turbo"
+            ):
+                await send_json({"type": "error", "error": "Administrator access is required for this action."})
+                return
         if cmd in ("settings_get", "settings_update", "settings_action"):
             if settings_mgr is None:
                 await send_json({"type": "error", "error": "Settings are not available"})
@@ -540,6 +684,7 @@ async def _dispatch_ws_command(
         if cmd == "sync":
             snap = client.snapshot()
             snap["login"] = login_mgr.snapshot()
+            snap["isAdmin"] = is_admin
             await send_json({"type": "state_sync", "state": snap})
         elif cmd == "start_login":
             asyncio.create_task(login_mgr.start(broadcast_all), name="ws-start-login")
@@ -676,10 +821,7 @@ async def _handle_settings_command(
                 await mgr.update_addon_options(patch)
                 if on_addon_updated is not None:
                     await on_addon_updated()
-                if list(patch.keys()) == ["allow_non_admin_users"]:
-                    message = "Saved and applied."
-                else:
-                    message = "Saved. Restart the add-on to apply."
+                message = "Saved. Restart the add-on to apply."
             else:
                 raise SettingsError(f"Unknown settings scope: {scope}")
         elif cmd == "settings_action":

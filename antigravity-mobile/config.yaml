@@ -34,7 +34,7 @@ options:
   auto_backup_before_edit: true
   enable_ha_mcp: true
   enable_terminal_tab: true
-  allow_non_admin_users: false
+  allowed_non_admin_users: []
   gemini_api_key: ""
 schema:
   agy_auto_update: bool
@@ -45,5 +45,6 @@ schema:
   auto_backup_before_edit: bool
   enable_ha_mcp: bool
   enable_terminal_tab: bool
-  allow_non_admin_users: bool
+  allowed_non_admin_users:
+    - str
   gemini_api_key: "password?"

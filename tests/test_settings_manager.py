@@ -139,6 +139,8 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"enable_terminal_tab": False})
         with self.assertRaises(SettingsError):
+            await mgr.update_addon_options({"allowed_non_admin_users": ["alice"]})
+        with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"unknown": True})
         with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"working_directory": "relative"})

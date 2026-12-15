@@ -23,9 +23,9 @@ configuration:
   enable_terminal_tab:
     name: Enable Terminal Fallback Tab
     description: Run an internal `ttyd` shell accessible from the slide-out menu for OAuth sign-in or raw CLI access.
-  allow_non_admin_users:
-    name: Allow Non-Admin Users
-    description: Allow non-admin Home Assistant users to open the Antigravity UI and Terminal over Ingress. When disabled (default), non-admins still see the sidebar item (a Home Assistant limitation) but are blocked with 403 Access Denied.
+  allowed_non_admin_users:
+    name: Allowed Non-Admin Users (Trusted Only)
+    description: "Optional list of exact Home Assistant username or user ID entries allowed to access the Antigravity UI (empty by default = admins only). Only add trusted household members (never guests or wall tablets): enabled users can prompt an agent that has Home Assistant/Supervisor permissions (hassio_role manager, homeassistant_config:rw), even though /terminal, settings changes, ACP restarts, Google sign-in, and Turbo mode stay admin-only. Home Assistant's static panel_admin flag keeps the sidebar entry visible to all users."
   gemini_api_key:
     name: Gemini API Key (Optional)
     description: Leave empty to sign in interactively with your Google Account via the Terminal tab.
