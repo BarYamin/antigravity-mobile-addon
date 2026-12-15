@@ -1205,38 +1205,133 @@ for raw in sys.stdin:
             )
             (brain_dir / "preview.png").write_bytes(b"\x89PNG\r\n\x1a\nfake")
             (brain_dir / "evil.svg").write_text("<svg onload=alert(1)></svg>", encoding="utf-8")
+            (brain_dir / "bundle.zip").write_bytes(b"PK\x03\x04fakezip")
+            (brain_dir / "bad.exe").write_bytes(b"MZfake")
             (brain_dir / ".secret.md").write_text("hidden", encoding="utf-8")
             outside = Path(tmp) / "outside.md"
             outside.write_text("outside secret", encoding="utf-8")
             os.symlink(outside, brain_dir / "link.md")
 
+            scratch_dir = brain_dir / "scratch"
+            scratch_dir.mkdir()
+            (scratch_dir / "report.csv").write_text("k,v\na,1\n", encoding="utf-8")
+            (scratch_dir / "nested").mkdir()
+            (scratch_dir / "nested" / "deep.txt").write_text("too deep", encoding="utf-8")
+            os.symlink(outside, scratch_dir / "escape.md")
+
             meta_file = Path(tmp) / "meta.json"
             client = ACPClient(cwd="/tmp", meta_path=meta_file, env={"HOME": str(tmp_home)})
 
-            # Listing skips dotfiles, metadata.json, symlinks, and .svg
+            # Listing includes top-level artifacts + scratch/ files and skips dotfiles,
+            # metadata.json, symlinks, nested dirs, and unsupported extensions (.exe)
             listed = client.list_artifacts("sess-art")
             names = {a["name"]: a for a in listed["artifacts"]}
-            self.assertEqual(set(names.keys()), {"plan.md", "preview.png"})
+            self.assertEqual(
+                set(names.keys()),
+                {"plan.md", "preview.png", "evil.svg", "bundle.zip", "scratch/report.csv"},
+            )
             self.assertEqual(names["plan.md"]["summary"], "My plan summary")
             self.assertTrue(names["plan.md"]["requestFeedback"])
+            self.assertEqual(names["plan.md"]["scope"], "artifact")
             self.assertEqual(names["preview.png"]["kind"], "image")
+            self.assertEqual(names["bundle.zip"]["kind"], "file")
+            self.assertEqual(names["evil.svg"]["kind"], "file")
+            self.assertEqual(names["scratch/report.csv"]["scope"], "scratch")
+            self.assertEqual(names["scratch/report.csv"]["displayName"], "report.csv")
+            self.assertTrue(names["scratch/report.csv"]["downloadable"])
 
-            # Reading valid markdown artifact works
+            # Reading valid markdown, scratch text, and binary artifacts works
             art = client.read_artifact("plan.md", "sess-art")
             self.assertEqual(art["kind"], "markdown")
             self.assertIn("# Plan", art["content"])
             self.assertFalse(art["truncated"])
+            self.assertTrue(art["downloadable"])
 
-            # Image resolver allows PNG and blocks SVG, markdown, symlinks, and traversal
+            scratch_art = client.read_artifact("scratch/report.csv", "sess-art")
+            self.assertEqual(scratch_art["kind"], "text")
+            self.assertEqual(scratch_art["scope"], "scratch")
+            self.assertIn("k,v", scratch_art["content"])
+
+            zip_art = client.read_artifact("bundle.zip", "sess-art")
+            self.assertEqual(zip_art["kind"], "file")
+            self.assertNotIn("content", zip_art)
+            self.assertTrue(zip_art["downloadable"])
+
+            # Inline image resolver still allows PNG and strictly blocks SVG, markdown,
+            # zip, symlinks, and traversal
             img_path, mime = client.resolve_artifact_image("sess-art", "preview.png")
             self.assertEqual(mime, "image/png")
             self.assertEqual(img_path.name, "preview.png")
-            for bad in ("evil.svg", "plan.md", "../outside.md", "link.md", ".secret.md", "plan.md.metadata.json"):
+            for bad in (
+                "evil.svg",
+                "plan.md",
+                "bundle.zip",
+                "../outside.md",
+                "link.md",
+                ".secret.md",
+                "plan.md.metadata.json",
+                "scratch/report.csv",
+            ):
                 with self.assertRaises((ValueError, FileNotFoundError)):
                     client.resolve_artifact_image("sess-art", bad)
-            for bad_read in ("../outside.md", "link.md", ".secret.md", "plan.md.metadata.json", "evil.svg"):
+
+            # Download resolver serves allowed artifacts + scratch files strictly as
+            # application/octet-stream attachments and blocks traversal/symlinks/disallowed exts
+            dl_path, dl_name, dl_mime = client.resolve_artifact_download("sess-art", "scratch/report.csv")
+            self.assertEqual(dl_path.name, "report.csv")
+            self.assertEqual(dl_name, "report.csv")
+            self.assertEqual(dl_mime, "application/octet-stream")
+
+            svg_path, svg_name, svg_mime = client.resolve_artifact_download("sess-art", "evil.svg")
+            self.assertEqual(svg_name, "evil.svg")
+            self.assertEqual(svg_mime, "application/octet-stream")
+
+            for bad_dl in (
+                "../outside.md",
+                "link.md",
+                ".secret.md",
+                "plan.md.metadata.json",
+                "bad.exe",
+                "scratch/../outside.md",
+                "scratch/escape.md",
+                "scratch/nested/deep.txt",
+                "other/plan.md",
+            ):
                 with self.assertRaises((ValueError, FileNotFoundError)):
-                    client.read_artifact(bad_read, "sess-art")
+                    client.resolve_artifact_download("sess-art", bad_dl)
+                with self.assertRaises((ValueError, FileNotFoundError)):
+                    client.read_artifact(bad_dl, "sess-art")
+
+            # Symlinked scratch/ directory is rejected
+            bad_sess = tmp_home / ".gemini" / "antigravity-cli" / "brain" / "sess-sym"
+            bad_sess.mkdir(parents=True)
+            outside_dir = Path(tmp) / "outside_dir"
+            outside_dir.mkdir()
+            (outside_dir / "leak.txt").write_text("secret", encoding="utf-8")
+            os.symlink(outside_dir, bad_sess / "scratch")
+            self.assertEqual(client.list_artifacts("sess-sym")["artifacts"], [])
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                client.resolve_artifact_download("sess-sym", "scratch/leak.txt")
+
+            # HTTP endpoint sets attachment + nosniff + no-store for ?download=1
+            from aiohttp.test_utils import TestClient, TestServer
+            import server as server_mod
+
+            web_app = server_mod.create_app(acp=client, ttyd_url="")
+            web_app.on_startup.clear()
+            web_app.on_cleanup.clear()
+            async with TestClient(TestServer(web_app)) as tc:
+                resp = await tc.get("/api/artifact-file?session=sess-art&name=scratch/report.csv&download=1")
+                self.assertEqual(resp.status, 200)
+                self.assertEqual(resp.headers.get("Content-Type"), "application/octet-stream")
+                self.assertEqual(resp.headers.get("Content-Disposition"), 'attachment; filename="report.csv"')
+                self.assertEqual(resp.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(resp.headers.get("Cache-Control"), "no-store")
+                self.assertEqual(await resp.text(), "k,v\na,1\n")
+
+                # Inline SVG without download=1 is still blocked with 400
+                resp_svg = await tc.get("/api/artifact-file?session=sess-art&name=evil.svg")
+                self.assertEqual(resp_svg.status, 400)
 
             # load_session validates session ID
             with self.assertRaises(ValueError):

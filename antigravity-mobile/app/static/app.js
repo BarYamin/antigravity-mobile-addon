@@ -60,6 +60,8 @@
     statusBannerActions: $("status-banner-actions"),
     messagesScroll: $("messages-scroll"),
     emptyState: $("empty-state"),
+    sessionLoading: $("session-loading"),
+    sessionLoadingText: $("session-loading-text"),
     timeline: $("timeline"),
     permissionsSlot: $("permissions-slot"),
     bgActivitySlot: $("bg-activity-slot"),
@@ -73,6 +75,8 @@
     btnAttach: $("btn-attach"),
     btnSlash: $("btn-slash"),
     btnMic: $("btn-mic"),
+    micLangBadge: $("mic-lang-badge"),
+    voiceLangPopover: $("voice-lang-popover"),
     voiceStatusBar: $("voice-status-bar"),
     voiceStatusLang: $("voice-status-lang"),
     btnVoicePause: $("btn-voice-pause"),
@@ -101,6 +105,8 @@
     timelineOffset: 0,
     timelineTotal: 0,
     loadingOlderHistory: false,
+    loadingSessionId: null,
+    loadingSessionTitle: "",
     queuedPrompts: [],
     backgroundActivities: [],
     bgTickTimer: null,
@@ -476,6 +482,9 @@
 
     ws.addEventListener("close", () => {
       state.wsConnected = false;
+      if (state.loadingSessionId) {
+        clearSessionLoadingAndRestore();
+      }
       setConnStatus("offline");
       scheduleReconnect();
     });
@@ -686,6 +695,9 @@
         showBanner(msg.error || "Agent turn failed", { isError: true });
         break;
       case "error":
+        if (state.loadingSessionId) {
+          clearSessionLoadingAndRestore();
+        }
         if (state.deletingSessionId) {
           state.deletingSessionId = null;
           clearDeleteConfirm();
@@ -784,7 +796,58 @@
     }
   }
 
+  function setSessionLoading(sessionId, title) {
+    state.loadingSessionId = sessionId || null;
+    state.loadingSessionTitle = title || "";
+    const isLoading = Boolean(state.loadingSessionId);
+    if (els.sessionLoading) {
+      els.sessionLoading.classList.toggle("hidden", !isLoading);
+    }
+    if (els.sessionLoadingText) {
+      els.sessionLoadingText.textContent = "Loading conversation…";
+    }
+    if (isLoading) {
+      els.chatTitle.textContent = title || "Conversation";
+      els.emptyState.classList.add("hidden");
+      els.timeline.classList.add("hidden");
+      els.permissionsSlot.classList.add("hidden");
+      els.bgActivitySlot.classList.add("hidden");
+      els.typingIndicator.classList.add("hidden");
+      els.btnScrollBottom.classList.add("hidden");
+    } else {
+      els.timeline.classList.remove("hidden");
+      els.permissionsSlot.classList.remove("hidden");
+    }
+    renderSessions();
+    updateSendEnabled();
+  }
+
+  function clearSessionLoadingAndRestore() {
+    if (!state.loadingSessionId) return;
+    state.loadingSessionId = null;
+    state.loadingSessionTitle = "";
+    if (els.sessionLoading) {
+      els.sessionLoading.classList.add("hidden");
+    }
+    els.timeline.classList.remove("hidden");
+    els.permissionsSlot.classList.remove("hidden");
+    els.chatTitle.textContent = state.title || "New Chat";
+    renderTimeline();
+    renderPermissions();
+    renderBackgroundActivities();
+    updateRunningUI();
+    renderSessions();
+    updateSendEnabled();
+  }
+
   function applyStateSync(s) {
+    state.loadingSessionId = null;
+    state.loadingSessionTitle = "";
+    if (els.sessionLoading) {
+      els.sessionLoading.classList.add("hidden");
+    }
+    els.timeline.classList.remove("hidden");
+    els.permissionsSlot.classList.remove("hidden");
     state.acpConnected = Boolean(s.connected);
     setConnStatus(state.wsConnected ? (state.acpConnected ? "online" : "connecting") : "offline");
     if (s.agentInfo && s.agentInfo.version) {
@@ -822,6 +885,7 @@
     renderSessions();
     updateRunningUI();
     updateBackgroundRunningBadge();
+    updateSendEnabled();
 
     if (s.login && (s.login.active || s.login.status === "error")) {
       applyLoginState(s.login);
@@ -1013,7 +1077,8 @@
     }
 
     filtered.forEach((s) => {
-      const isActive = s.sessionId === state.sessionId;
+      const isLoadingTarget = state.loadingSessionId === s.sessionId;
+      const isActive = state.loadingSessionId ? isLoadingTarget : s.sessionId === state.sessionId;
       const isPinned = Boolean(s.pinned);
       const isWaiting = state.waitingSessionIds.includes(s.sessionId);
       const isRunningBg = state.runningSessionIds.includes(s.sessionId);
@@ -1026,7 +1091,7 @@
       const row = document.createElement("div");
       row.className =
         "session-item" +
-        (isActive ? " active" : "") +
+        (isActive || isLoadingTarget ? " active" : "") +
         (isPinned ? " pinned" : "") +
         (isWaiting ? " waiting" : isRunningBg ? " running" : isUnread ? " ready" : "") +
         (isConfirming ? " confirming" : "") +
@@ -1061,7 +1126,14 @@
 
       const meta = document.createElement("div");
       meta.className = "session-item-meta";
-      if (isWaiting) {
+      if (isLoadingTarget) {
+        const pill = document.createElement("span");
+        pill.className = "session-status-pill working";
+        const dot = document.createElement("span");
+        dot.className = "session-status-dot working";
+        pill.append(dot, document.createTextNode("Loading"));
+        meta.appendChild(pill);
+      } else if (isWaiting) {
         const pill = document.createElement("span");
         pill.className = "session-status-pill waiting";
         const dot = document.createElement("span");
@@ -1092,7 +1164,11 @@
         if (isDeleting || isRenaming) return;
         closeDrawer();
         showChatView();
-        sendWS({ type: "load_session", sessionId: s.sessionId, title: s.title });
+        if (s.sessionId === state.sessionId && !state.loadingSessionId) return;
+        if (s.sessionId === state.loadingSessionId) return;
+        if (sendWS({ type: "load_session", sessionId: s.sessionId, title: s.title })) {
+          setSessionLoading(s.sessionId, s.title || "Conversation");
+        }
       });
 
       const actions = document.createElement("div");
@@ -1267,6 +1343,9 @@
   function startNewChat() {
     closeDrawer();
     showChatView();
+    if (state.loadingSessionId) {
+      setSessionLoading(null);
+    }
     sendWS({ type: "new_session" });
   }
   els.btnNewChat.addEventListener("click", startNewChat);
@@ -1964,7 +2043,7 @@
   function updateSendEnabled() {
     const hasText = els.promptInput.value.trim().length > 0;
     const hasAtts = state.attachments.length > 0;
-    els.btnSend.disabled = !hasText && !hasAtts;
+    els.btnSend.disabled = Boolean(state.loadingSessionId) || (!hasText && !hasAtts);
   }
 
   function autoResizeInput() {
@@ -2051,6 +2130,7 @@
   els.btnStop.addEventListener("click", () => sendWS({ type: "cancel" }));
 
   function submitPrompt() {
+    if (state.loadingSessionId) return;
     if (voice && voice.isListening()) {
       voice.stop({ reason: "send" });
     }

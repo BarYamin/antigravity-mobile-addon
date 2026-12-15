@@ -2,6 +2,18 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.6.0
+- **Conversation Artifact & `scratch/` Downloads (mTLS & Companion App Ready)**:
+  - Added 1-tap **Download** buttons in `/artifact` (per-row and viewer toolbar) plus a mobile **Share** button (Web Share API) for saving to Files/Photos
+  - Extended `/artifact` and clickable chat `file://` badges to cover both `brain/<session_id>/` and `brain/<session_id>/scratch/`, including binary files (`.pdf`, `.zip`, `.csv`, `.svg`, audio/video, etc.) up to 50 MB
+  - Fetches downloads inside the authenticated WebView (`credentials: "same-origin"`) via strictly passive-MIME `blob:` handoff so downloads succeed in the Android HA Companion App behind mTLS reverse proxies/tunnels
+  - Enforced strict path/symlink containment, extension allowlist, `Content-Type: application/octet-stream`, `Content-Disposition: attachment`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`, and `script-src 'self'` CSP
+- **Quick Voice Language Pill & Long-Press Picker**:
+  - Added a compact active-language pill (`EN`, `HE`, `ES`, …) directly below the mic icon in the chat composer
+  - Holding the mic button (~450ms on touch, or right-clicking on desktop) opens a floating language selector right above the composer without starting recording, staying in sync with **Settings → Voice dictation**
+- **Conversation Loading Indicator**:
+  - Switching to another conversation immediately hides the previous chat and shows a centered spinner (*"Loading conversation…"*) plus a **`Loading`** pill on the target sidebar row until `state_sync` completes, disabling Send mid-switch and cleanly restoring on error/disconnect
+
 ## 1.5.0
 - **Message Timestamps**:
   - Added subtle local-time timestamps in the bottom-right corner of user and agent text bubbles (operation steps, reasoning cards, and plans stay clean without timestamps)
