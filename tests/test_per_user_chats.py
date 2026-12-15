@@ -584,6 +584,56 @@ class PerUserChatsTests(unittest.IsolatedAsyncioTestCase):
         await ws_alice.close()
         await ws_bob.close()
 
+    async def test_same_user_two_devices_keep_independent_views(self) -> None:
+        client, _acp, _home = await self._setup_env(
+            options={"allowed_non_admin_users": ["alice"], "per_user_chats": True},
+        )
+        hdrs = {"X-Remote-User-Id": "u-alice", "X-Remote-User-Groups": "system-users"}
+
+        # Phone connects first and gets its own fresh chat sess-1
+        ws_phone = await client.ws_connect("/ws", headers=hdrs)
+        phone_sync = await ws_phone.receive_json()
+        self.assertEqual(phone_sync["type"], "state_sync")
+        phone_sid = phone_sync["state"]["sessionId"]
+        self.assertEqual(phone_sid, "sess-1")
+
+        # Laptop (same HA account) opens a new chat sess-2
+        ws_laptop = await client.ws_connect("/ws", headers=hdrs)
+        laptop_sync = await ws_laptop.receive_json()
+        self.assertEqual(laptop_sync["state"]["sessionId"], "sess-1")
+        await ws_laptop.send_json({"type": "new_session"})
+        laptop_new, _ = await _recv_until(ws_laptop, lambda m: m.get("type") == "state_sync")
+        laptop_sid = laptop_new["state"]["sessionId"]
+        self.assertEqual(laptop_sid, "sess-2")
+        await _drain_briefly(ws_phone)
+
+        # Phone still points at its own chat when it re-syncs
+        await ws_phone.send_json({"type": "sync"})
+        phone_resync = await ws_phone.receive_json()
+        self.assertEqual(phone_resync["type"], "state_sync")
+        self.assertEqual(phone_resync["state"]["sessionId"], phone_sid)
+
+        # A prompt from the phone goes to sess-1 and streams only to the phone
+        await ws_phone.send_json({"type": "prompt", "text": "Hello phone"})
+        phone_done, phone_events = await _recv_until(ws_phone, lambda m: m.get("type") == "turn_end")
+        self.assertEqual(phone_done.get("sessionId"), phone_sid)
+        phone_chunks = "".join(m.get("text", "") for m in phone_events if m.get("type") == "assistant_chunk")
+        self.assertIn(f"Reply on {phone_sid}: Hello phone", phone_chunks)
+
+        laptop_extra = await _drain_briefly(ws_laptop)
+        turn_events = {"turn_start", "assistant_chunk", "turn_end", "user_chunk"}
+        self.assertEqual([m for m in laptop_extra if m.get("type") in turn_events], [])
+
+        # The laptop still sends its prompt to sess-2
+        await ws_laptop.send_json({"type": "prompt", "text": "Hello laptop"})
+        laptop_done, laptop_events = await _recv_until(ws_laptop, lambda m: m.get("type") == "turn_end")
+        self.assertEqual(laptop_done.get("sessionId"), laptop_sid)
+        laptop_chunks = "".join(m.get("text", "") for m in laptop_events if m.get("type") == "assistant_chunk")
+        self.assertIn(f"Reply on {laptop_sid}: Hello laptop", laptop_chunks)
+
+        await ws_phone.close()
+        await ws_laptop.close()
+
     async def test_empty_cur_sid_artifacts_and_empty_userid_fail_closed(self) -> None:
         client, acp, home = await self._setup_env(
             options={"allowed_non_admin_users": ["alice", "bob"], "per_user_chats": True},

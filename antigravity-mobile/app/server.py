@@ -495,17 +495,23 @@ def create_app(
         await ws.prepare(request)
         app["websockets"].add(ws)
 
+        # Each connection views its own conversation. The user-level map is only the
+        # default for the user's next connection (and the artifact HTTP fallback).
+        conn_view = {"sid": app["user_active_sessions"].get(user_id) if user_id else None}
+
         def _get_user_sid() -> str | None:
             if not user_id:
                 return None
-            return app["user_active_sessions"].get(user_id)
+            return conn_view["sid"]
 
         def _set_user_sid(sid: str | None) -> None:
             if not user_id:
                 return
+            prev = conn_view["sid"]
+            conn_view["sid"] = sid
             if sid:
                 app["user_active_sessions"][user_id] = sid
-            else:
+            elif app["user_active_sessions"].get(user_id) == prev:
                 app["user_active_sessions"].pop(user_id, None)
 
         async def send_json(payload: dict[str, Any]) -> None:
