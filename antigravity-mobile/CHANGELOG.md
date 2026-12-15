@@ -2,6 +2,11 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.6.1-beta.1
+- **Markdown Nested List Numbering Fix**:
+  - Replaced flat list state in `js/markdown.js` with an indentation-aware list stack so nested bullets inside numbered items stay inside their parent `<li>` instead of resetting numbering back to `1.`
+  - Added `<ol start="N">` support so ordered lists resumed after a blank line, paragraph, or code block keep their exact numbering
+
 ## 1.6.0-beta.4
 - **Conversation Loading Indicator**:
   - Switching to another conversation now immediately hides the previous chat and shows a centered spinner (*"Loading conversation…"*) plus a **`Loading`** pill on the sidebar row until `state_sync` completes
