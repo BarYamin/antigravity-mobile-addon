@@ -1830,6 +1830,20 @@ body {
 .usage-bucket-fill.mid { background: var(--warning); }
 .usage-bucket-fill.low { background: var(--danger); }
 
+.usage-stat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.usage-stat-val {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 600;
+  color: var(--text);
+}
+
 .usage-bucket-note,
 .usage-footnote {
   font-size: 11.5px;

@@ -25,6 +25,184 @@ EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 _SESSION_ID_RE = _artifacts.SESSION_ID_RE
 _BEARER_TOKEN_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"']+")
+_USAGE_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$")
+_USAGE_CONTEXT_RE = re.compile(
+    r"^-\s*Context:\s*([\d,]+)\s*/\s*([\d,]+)(?:\s*tokens)?(?:\s*\((\d+(?:\.\d+)?)%\))?\s*$",
+    re.IGNORECASE,
+)
+_USAGE_TOTAL_TOKENS_RE = re.compile(
+    r"^-\s*Total\s+tokens:\s*([\d,]+)(?:\s*\((.+)\))?\s*$",
+    re.IGNORECASE,
+)
+_USAGE_KV_RE = re.compile(r"^-\s*([^:]+?):\s*(.+?)\s*$")
+_USAGE_GROUP_RE = re.compile(r"^-\s*\*\*(.+?)\*\*(?:\s*[:—-]\s*(.*))?\s*$")
+_USAGE_BUCKET_RE = re.compile(r"^(.+?):\s*(\d+(?:\.\d+)?)%(?:\s*\((.+)\))?\s*$")
+
+
+def _context_usage_dict(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        used = int(raw.get("used") or 0)
+        size = int(raw.get("size") or 0)
+    except (TypeError, ValueError):
+        return None
+    if size <= 0:
+        return None
+    pct = max(0, min(100, int(round((used / size) * 100))))
+    return {
+        "context_used": max(0, used),
+        "context_size": size,
+        "context_percent": pct,
+    }
+
+
+def _normalize_usage_note(note: str) -> str:
+    cleaned = note.strip()
+    if cleaned.lower().startswith("resets "):
+        return "Resets " + cleaned[7:]
+    return cleaned
+
+
+def parse_acp_usage_markdown(
+    text: str,
+    *,
+    fallback_context: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Parse `agy acp` `/usage` Markdown output into structured session + quota data.
+
+    Returns `None` if the text does not contain recognizable `/usage` sections,
+    allowing callers to fall back cleanly to `agy usage --json`.
+    """
+    if not text or not text.strip():
+        return None
+
+    section: str | None = None
+    session: dict[str, Any] = {}
+    session_details: list[dict[str, str]] = []
+    groups: list[dict[str, Any]] = []
+    current_group: dict[str, Any] | None = None
+    quota_notes: list[str] = []
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+
+        h_match = _USAGE_HEADING_RE.match(stripped)
+        if h_match:
+            title = h_match.group(1).strip().lower()
+            if title == "session" or title.startswith("session "):
+                section = "session"
+            elif title == "quota" or title.startswith("quota "):
+                section = "quota"
+                current_group = None
+            else:
+                section = None
+            continue
+
+        if section == "session":
+            ctx_m = _USAGE_CONTEXT_RE.match(stripped)
+            if ctx_m:
+                used = int(ctx_m.group(1).replace(",", ""))
+                size = int(ctx_m.group(2).replace(",", ""))
+                if ctx_m.group(3) is not None:
+                    pct = int(round(float(ctx_m.group(3))))
+                elif size > 0:
+                    pct = int(round((used / size) * 100))
+                else:
+                    pct = 0
+                session["context_used"] = max(0, used)
+                session["context_size"] = max(0, size)
+                session["context_percent"] = max(0, min(100, pct))
+                continue
+
+            tot_m = _USAGE_TOTAL_TOKENS_RE.match(stripped)
+            if tot_m:
+                session["total_tokens"] = int(tot_m.group(1).replace(",", ""))
+                if tot_m.group(2) and tot_m.group(2).strip():
+                    session["total_tokens_detail"] = tot_m.group(2).strip()
+                continue
+
+            kv_m = _USAGE_KV_RE.match(stripped)
+            if kv_m:
+                session_details.append({"label": kv_m.group(1).strip(), "value": kv_m.group(2).strip()})
+            continue
+
+        if section == "quota":
+            indent = len(raw_line) - len(raw_line.lstrip(" "))
+            if indent >= 2 and stripped.startswith("-") and current_group is not None:
+                body = stripped[1:].strip()
+                b_m = _USAGE_BUCKET_RE.match(body)
+                if b_m:
+                    pct_val = max(0.0, min(100.0, float(b_m.group(2))))
+                    bucket: dict[str, Any] = {
+                        "name": b_m.group(1).strip(),
+                        "remaining_fraction": round(pct_val / 100.0, 4),
+                    }
+                    if b_m.group(3):
+                        note = _normalize_usage_note(b_m.group(3))
+                        if note:
+                            bucket["description"] = note
+                            bucket["reset_text"] = note
+                    current_group["buckets"].append(bucket)
+                elif body:
+                    prev_desc = current_group.get("description") or ""
+                    current_group["description"] = f"{prev_desc}\n{body}".strip()
+                continue
+
+            g_m = _USAGE_GROUP_RE.match(stripped)
+            if g_m:
+                current_group = {"name": g_m.group(1).strip(), "buckets": []}
+                if g_m.group(2) and g_m.group(2).strip():
+                    current_group["description"] = g_m.group(2).strip()
+                groups.append(current_group)
+                continue
+
+            if stripped.startswith("-"):
+                body = stripped[1:].strip()
+                b_m = _USAGE_BUCKET_RE.match(body)
+                if b_m:
+                    if current_group is None:
+                        current_group = {"name": "Quota", "buckets": []}
+                        groups.append(current_group)
+                    pct_val = max(0.0, min(100.0, float(b_m.group(2))))
+                    bucket = {
+                        "name": b_m.group(1).strip(),
+                        "remaining_fraction": round(pct_val / 100.0, 4),
+                    }
+                    if b_m.group(3):
+                        note = _normalize_usage_note(b_m.group(3))
+                        if note:
+                            bucket["description"] = note
+                            bucket["reset_text"] = note
+                    current_group["buckets"].append(bucket)
+                elif body:
+                    quota_notes.append(body)
+                continue
+
+            quota_notes.append(stripped)
+
+    if session_details:
+        session["details"] = session_details
+
+    if not session and not groups and not quota_notes:
+        return None
+
+    if "context_size" not in session:
+        fallback_ctx = _context_usage_dict(fallback_context)
+        if fallback_ctx:
+            session.update(fallback_ctx)
+
+    parsed: dict[str, Any] = {
+        "source": "acp",
+        "groups": groups,
+    }
+    if session:
+        parsed["session"] = session
+    if quota_notes:
+        parsed["description"] = "\n".join(quota_notes)
+    return parsed
 
 # Bounds to prevent oversized WebSocket frames (HA Ingress ~4 MiB proxy limit)
 # and mobile WebView freezes when resuming large CLI conversations.
@@ -192,6 +370,9 @@ class ACPClient:
         self._running_tasks: dict[str, asyncio.Task[None]] = {}
         self._unread_sessions: set[str] = set()
         self._awaiting_input_sessions: set[str] = set()
+        self._usage_probe_lock = asyncio.Lock()
+        self._internal_usage_buffers: dict[str, list[str]] = {}
+        self._internal_usage_events: dict[str, asyncio.Event] = {}
 
     def _waiting_session_ids(self) -> list[str]:
         ids: list[str] = []
@@ -616,6 +797,62 @@ class ACPClient:
             return list(self.clean_command)
         return [self._agy_binary(), "conversations", "clean", "--yes"]
 
+    def _acp_supports_usage(self) -> bool:
+        return any(
+            isinstance(cmd, dict) and str(cmd.get("name") or "").strip().lower() == "usage"
+            for cmd in self.available_commands
+        )
+
+    async def _run_acp_usage(self) -> dict[str, Any] | None:
+        """Query live session + quota usage via ACP `/usage` when the active session is idle.
+
+        Returns `None` when ACP is disconnected, does not advertise `/usage`, the active
+        session is busy/loading, or the response cannot be parsed, so callers can fall
+        back to `agy usage --json`.
+        """
+        if not self.connected or not self.active_session_id or not self._acp_supports_usage():
+            return None
+
+        async with self._usage_probe_lock:
+            sid = self.active_session_id
+            if (
+                not self.connected
+                or not sid
+                or sid in self._running_tasks
+                or self._loading_session_id == sid
+                or not self._acp_supports_usage()
+            ):
+                return None
+
+            buf: list[str] = []
+            done_event = asyncio.Event()
+            self._internal_usage_buffers[sid] = buf
+            self._internal_usage_events[sid] = done_event
+            try:
+                await self._request(
+                    "session/prompt",
+                    {"sessionId": sid, "prompt": [{"type": "text", "text": "/usage"}]},
+                    timeout=10.0,
+                )
+            except Exception as exc:
+                logger.debug("ACP /usage probe failed for session %s; falling back to CLI: %s", sid, exc)
+                return None
+            finally:
+                self._internal_usage_buffers.pop(sid, None)
+                self._internal_usage_events.pop(sid, None)
+                done_event.set()
+
+            raw_text = _BEARER_TOKEN_RE.sub(r"\1[REDACTED]", "".join(buf).strip())
+            parsed = parse_acp_usage_markdown(raw_text, fallback_context=self.usage)
+            if parsed is None:
+                logger.debug("ACP /usage output was not recognized; falling back to CLI")
+                return None
+
+            if len(raw_text) > 12_000:
+                raw_text = _truncate_str(raw_text, 12_000)
+
+            return {"command": "usage", "data": parsed, "text": raw_text}
+
     async def run_cli_info(
         self,
         command_name: str,
@@ -631,6 +868,11 @@ class ACPClient:
         }
         if cmd_key not in allowed:
             raise ValueError(f"Unsupported CLI info command: {command_name}")
+
+        if cmd_key == "usage":
+            acp_usage = await self._run_acp_usage()
+            if acp_usage is not None:
+                return acp_usage
 
         prefix = list(cli_prefix) if cli_prefix is not None else [self._agy_binary()]
         full_cmd = [*prefix, *allowed[cmd_key]]
@@ -670,6 +912,18 @@ class ACPClient:
                         stdout_text = parsed["response"].strip()
             except json.JSONDecodeError:
                 data = None
+
+        if cmd_key == "usage":
+            if isinstance(data, dict):
+                data.setdefault("source", "cli")
+                if "session" not in data:
+                    ctx = _context_usage_dict(self.usage)
+                    if ctx:
+                        data["session"] = ctx
+            else:
+                ctx = _context_usage_dict(self.usage)
+                if ctx:
+                    data = {"source": "cli", "groups": [], "session": ctx}
 
         if len(stdout_text) > 12_000:
             stdout_text = _truncate_str(stdout_text, 12_000)
@@ -780,6 +1034,11 @@ class ACPClient:
     async def _cleanup_process(self) -> None:
         self.connected = False
         self._loading_session_id = None
+        self.available_commands = []
+        self._internal_usage_buffers.clear()
+        for ev in list(self._internal_usage_events.values()):
+            ev.set()
+        self._internal_usage_events.clear()
         for task in list(self._running_tasks.values()):
             if not task.done():
                 task.cancel()
@@ -1089,6 +1348,9 @@ class ACPClient:
             content = update.get("content") or {}
             text = content.get("text", "") if content.get("type") == "text" else ""
             if text:
+                if session_id and session_id in self._internal_usage_buffers:
+                    self._internal_usage_buffers[session_id].append(text)
+                    return
                 ts = None if self._loading_session_id == session_id else _utc_now_iso()
                 item_ts = self._append_text_item("assistant", text, state=st, timestamp=ts)
                 if should_broadcast:
@@ -1717,6 +1979,15 @@ class ACPClient:
             sid, SessionState(session_id=sid, title=self.session_title or "New Chat")
         )
         st.last_accessed = time.time()
+
+        # If an internal `/usage` probe is mid-flight on this session (~0.5s), wait for it
+        # to finish so we never send overlapping `session/prompt` RPCs on the same sessionId.
+        probe_ev = self._internal_usage_events.get(sid)
+        if probe_ev is not None:
+            try:
+                await asyncio.wait_for(probe_ev.wait(), timeout=12.0)
+            except asyncio.TimeoutError:
+                pass
 
         # If this session is already processing a turn, queue the follow-up message
         if sid in self._running_tasks:
