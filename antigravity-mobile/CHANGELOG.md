@@ -2,6 +2,11 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.6.0-beta.4
+- **Conversation Loading Indicator**:
+  - Switching to another conversation now immediately hides the previous chat and shows a centered spinner (*"Loading conversation…"*) plus a **`Loading`** pill on the sidebar row until `state_sync` completes
+  - Temporarily disables Send mid-switch and cleanly restores the previous chat if loading fails or the WebSocket disconnects
+
 ## 1.6.0-beta.3
 - **Quick Voice Language Pill & Long-Press Picker**:
   - Added a compact active-language pill (`EN`, `HE`, `ES`, …) directly below the microphone icon in the chat composer
