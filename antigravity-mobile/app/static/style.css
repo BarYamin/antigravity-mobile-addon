@@ -1008,6 +1008,11 @@ body {
   padding-left: 20px;
 }
 
+.msg-assistant li > ul,
+.msg-assistant li > ol {
+  margin: 4px 0 2px;
+}
+
 .msg-assistant li {
   margin-bottom: 4px;
 }
