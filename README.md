@@ -115,6 +115,22 @@ Click the **Add Repository** badge at the top of this README, or manually add th
    ```
 3. Install **Antigravity Mobile**, enable **Show in sidebar**, and click **Start**.
 
+### Beta Channel (Early Access)
+New features and fixes are published to the **`beta`** branch first before being promoted to stable (`main`). To test upcoming releases early, add the `#beta` repository URL in Home Assistant:
+
+<p>
+  <a href="https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FBarYamin%2Fantigravity-mobile-addon%23beta" target="_blank">
+    <img src="https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg" alt="Add the Antigravity Mobile Beta repository to Home Assistant" />
+  </a>
+</p>
+
+```text
+https://github.com/BarYamin/antigravity-mobile-addon#beta
+```
+
+- Installs as **Antigravity Mobile (Beta)** (`stage: experimental`) with its own separate `/data` directory, so you can run it side-by-side alongside Stable without affecting your stable setup.
+- Pulls prebuilt `amd64` and `aarch64` prerelease images from GHCR (`:x.y.z-beta.N` / `:beta`).
+
 ### First-Time Sign-In
 1. Open **Antigravity** from your Home Assistant sidebar.
 2. Tap **Sign in with Google** (or open **☰ → Sign In**).
