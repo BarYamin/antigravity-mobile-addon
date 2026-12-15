@@ -73,6 +73,8 @@
     btnAttach: $("btn-attach"),
     btnSlash: $("btn-slash"),
     btnMic: $("btn-mic"),
+    micLangBadge: $("mic-lang-badge"),
+    voiceLangPopover: $("voice-lang-popover"),
     voiceStatusBar: $("voice-status-bar"),
     voiceStatusLang: $("voice-status-lang"),
     btnVoicePause: $("btn-voice-pause"),
