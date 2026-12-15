@@ -56,7 +56,7 @@ _INDEX_CSP = (
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
-    "connect-src 'self' ws: wss:; "
+    "connect-src 'self' blob: ws: wss:; "
     "frame-src 'self'; "
     "object-src 'none'; "
     "base-uri 'self'"
@@ -168,22 +168,27 @@ def create_app(
     async def handle_artifact_file(request: web.Request) -> web.StreamResponse:
         sid = (request.query.get("session") or client.active_session_id or "").strip()
         name = (request.query.get("name") or "").strip()
+        as_download = (request.query.get("download") or "").strip().lower() in ("1", "true", "yes")
         if not sid or not name:
             raise web.HTTPBadRequest(text="Missing session or name")
         try:
-            file_path, mime = client.resolve_artifact_image(sid, name)
+            if as_download:
+                file_path, download_name, mime = client.resolve_artifact_download(sid, name)
+            else:
+                file_path, mime = client.resolve_artifact_image(sid, name)
+                download_name = ""
         except ValueError as exc:
             raise web.HTTPBadRequest(text=str(exc)) from exc
         except FileNotFoundError as exc:
             raise web.HTTPNotFound(text=str(exc)) from exc
-        return web.FileResponse(
-            path=file_path,
-            headers={
-                "Content-Type": mime,
-                "Cache-Control": "no-store",
-                "X-Content-Type-Options": "nosniff",
-            },
-        )
+        headers = {
+            "Content-Type": mime,
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        }
+        if as_download and download_name:
+            headers["Content-Disposition"] = f'attachment; filename="{download_name}"'
+        return web.FileResponse(path=file_path, headers=headers)
 
     async def handle_health(_request: web.Request) -> web.Response:
         return web.json_response(

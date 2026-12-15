@@ -9,6 +9,7 @@
   const VOICE_LANG_KEY = "agy_voice_lang";
   const VOICE_SILENCE_MS = 4000;
   const VOICE_INITIAL_SILENCE_MS = 8000;
+  const VOICE_LONG_PRESS_MS = 450;
 
   const VOICE_LANG_OPTIONS = [
     ["", "Browser default"],
@@ -56,6 +57,11 @@
     return getVoiceLangPreference() || (typeof navigator !== "undefined" && navigator.language) || "en-US";
   }
 
+  function shortVoiceLangCode(lang) {
+    const base = String(lang || "en").split(/[-_]/)[0].trim();
+    return (base || "EN").slice(0, 3).toUpperCase();
+  }
+
   function joinVoiceTranscript(base, spoken) {
     const cleanSpoken = String(spoken || "").trim();
     if (!cleanSpoken) return base;
@@ -75,7 +81,90 @@
       recognition: null,
       silenceTimer: null,
       baseText: "",
+      langMenuOpen: false,
+      longPressTimer: null,
+      longPressTriggered: false,
+      pressStartX: 0,
+      pressStartY: 0,
     };
+
+    function clearLongPressTimer() {
+      if (voiceState.longPressTimer) {
+        clearTimeout(voiceState.longPressTimer);
+        voiceState.longPressTimer = null;
+      }
+    }
+
+    function closeLangPopover() {
+      if (!voiceState.langMenuOpen) return;
+      voiceState.langMenuOpen = false;
+      if (els.voiceLangPopover) {
+        els.voiceLangPopover.classList.add("hidden");
+      }
+      if (els.btnMic) {
+        els.btnMic.setAttribute("aria-expanded", "false");
+      }
+    }
+
+    function renderLangPopover() {
+      if (!els.voiceLangPopover) return;
+      const currentPref = getVoiceLangPreference();
+      const browserLang = (typeof navigator !== "undefined" && navigator.language) || "en-US";
+      const frag = document.createDocumentFragment();
+
+      const hdr = document.createElement("div");
+      hdr.className = "voice-lang-popover-hdr";
+      hdr.textContent = "Dictation language";
+      frag.appendChild(hdr);
+
+      VOICE_LANG_OPTIONS.forEach(([code, label]) => {
+        const isSelected = currentPref === code;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "voice-lang-opt" + (isSelected ? " active" : "");
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", isSelected ? "true" : "false");
+
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "voice-lang-opt-label";
+        nameSpan.textContent = label;
+
+        const codeSpan = document.createElement("span");
+        codeSpan.className = "voice-lang-opt-code";
+        codeSpan.textContent = code || browserLang;
+
+        const checkSpan = document.createElement("span");
+        checkSpan.className = "voice-lang-opt-check";
+        checkSpan.textContent = isSelected ? "✓" : "";
+
+        btn.append(nameSpan, codeSpan, checkSpan);
+        btn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          setVoiceLangPreference(code);
+          closeLangPopover();
+          if (voiceState.listening) {
+            stopVoiceInput({ reason: "lang_change" });
+            showToast(`Language: ${label} — tap mic to dictate`);
+          } else {
+            showToast(`Voice language: ${label}`);
+          }
+        });
+        frag.appendChild(btn);
+      });
+
+      els.voiceLangPopover.innerHTML = "";
+      els.voiceLangPopover.appendChild(frag);
+    }
+
+    function openLangPopover() {
+      if (!els.voiceLangPopover) return;
+      renderLangPopover();
+      voiceState.langMenuOpen = true;
+      els.voiceLangPopover.classList.remove("hidden");
+      if (els.btnMic) {
+        els.btnMic.setAttribute("aria-expanded", "true");
+      }
+    }
 
     function clearVoiceSilenceTimer() {
       if (voiceState.silenceTimer) {
@@ -97,10 +186,19 @@
       if (!els.btnMic) return;
       const active = voiceState.listening;
       const lang = getEffectiveVoiceLang();
+      const shortCode = shortVoiceLangCode(lang);
       els.btnMic.classList.toggle("listening", active);
       els.btnMic.setAttribute("aria-pressed", active ? "true" : "false");
-      els.btnMic.setAttribute("aria-label", active ? `Stop voice dictation (${lang})` : `Voice dictation (${lang})`);
-      els.btnMic.title = active ? `Tap to pause dictation (${lang})` : `Voice dictation (${lang})`;
+      els.btnMic.setAttribute(
+        "aria-label",
+        active ? `Stop voice dictation (${lang})` : `Voice dictation (${lang}). Hold to change language.`
+      );
+      els.btnMic.title = active
+        ? `Tap to pause dictation (${lang})`
+        : `Voice dictation (${lang}) — hold or right-click to change language`;
+      if (els.micLangBadge) {
+        els.micLangBadge.textContent = shortCode;
+      }
       const composer = els.btnMic.closest(".composer");
       if (composer) composer.classList.toggle("listening", active);
       if (els.voiceStatusBar) {
@@ -109,6 +207,9 @@
       if (els.voiceStatusLang) {
         els.voiceStatusLang.textContent = lang;
       }
+      if (voiceState.langMenuOpen) {
+        renderLangPopover();
+      }
       if (typeof onUpdateRunningUI === "function") onUpdateRunningUI();
     }
 
@@ -116,6 +217,7 @@
       if (!els.btnMic) return;
       const show = getVoiceInputEnabled() && isVoiceInputSupported();
       els.btnMic.classList.toggle("hidden", !show);
+      if (!show) closeLangPopover();
       updateVoiceButtonUI();
     }
 
@@ -233,7 +335,47 @@
     }
 
     if (els.btnMic) {
+      els.btnMic.addEventListener("pointerdown", (ev) => {
+        if (ev.button && ev.button !== 0) return;
+        clearLongPressTimer();
+        voiceState.longPressTriggered = false;
+        voiceState.pressStartX = ev.clientX || 0;
+        voiceState.pressStartY = ev.clientY || 0;
+        voiceState.longPressTimer = setTimeout(() => {
+          voiceState.longPressTimer = null;
+          voiceState.longPressTriggered = true;
+          try {
+            if (navigator.vibrate) navigator.vibrate(12);
+          } catch (_) {}
+          openLangPopover();
+        }, VOICE_LONG_PRESS_MS);
+      });
+      els.btnMic.addEventListener("pointermove", (ev) => {
+        if (!voiceState.longPressTimer) return;
+        const dx = (ev.clientX || 0) - voiceState.pressStartX;
+        const dy = (ev.clientY || 0) - voiceState.pressStartY;
+        if (Math.hypot(dx, dy) > 12) {
+          clearLongPressTimer();
+        }
+      });
+      ["pointerup", "pointercancel", "pointerleave"].forEach((evtName) => {
+        els.btnMic.addEventListener(evtName, clearLongPressTimer);
+      });
+      els.btnMic.addEventListener("contextmenu", (ev) => {
+        ev.preventDefault();
+        clearLongPressTimer();
+        if (!voiceState.langMenuOpen) openLangPopover();
+      });
       els.btnMic.addEventListener("click", () => {
+        clearLongPressTimer();
+        if (voiceState.longPressTriggered) {
+          voiceState.longPressTriggered = false;
+          return;
+        }
+        if (voiceState.langMenuOpen) {
+          closeLangPopover();
+          return;
+        }
         if (voiceState.listening) stopVoiceInput({ reason: "manual" });
         else startVoiceInput();
       });
@@ -243,9 +385,29 @@
         if (voiceState.listening) stopVoiceInput({ reason: "manual" });
       });
     }
+    document.addEventListener("click", (ev) => {
+      if (!voiceState.langMenuOpen) return;
+      const target = ev.target;
+      if (
+        (els.voiceLangPopover && els.voiceLangPopover.contains(target)) ||
+        (els.btnMic && els.btnMic.contains(target))
+      ) {
+        return;
+      }
+      closeLangPopover();
+    });
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && voiceState.langMenuOpen) {
+        closeLangPopover();
+      }
+    });
     document.addEventListener("visibilitychange", () => {
-      if (document.hidden && voiceState.listening) {
-        stopVoiceInput({ reason: "hidden" });
+      if (document.hidden) {
+        clearLongPressTimer();
+        closeLangPopover();
+        if (voiceState.listening) {
+          stopVoiceInput({ reason: "hidden" });
+        }
       }
     });
 

@@ -20,12 +20,20 @@ ARTIFACT_IMAGE_TYPES: dict[str, str] = {
 }
 
 ARTIFACT_TEXT_EXTS: set[str] = {
-    ".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".log", ".csv",
+    ".md", ".markdown", ".txt", ".json", ".jsonl", ".yaml", ".yml", ".log", ".csv",
     ".py", ".js", ".ts", ".sh", ".css", ".html", ".xml", ".toml", ".ini",
-    ".diff", ".patch",
+    ".sql", ".ics", ".vcf", ".diff", ".patch",
+}
+
+ARTIFACT_BINARY_EXTS: set[str] = {
+    ".pdf", ".zip", ".tar", ".gz", ".tgz", ".svg",
+    ".xlsx", ".xls", ".docx", ".pptx", ".odt", ".ods", ".epub",
+    ".mp3", ".wav", ".ogg", ".m4a", ".mp4", ".webm", ".mov",
+    ".ico", ".woff2", ".ttf", ".otf", ".parquet", ".sqlite", ".db", ".bin",
 }
 
 MAX_ARTIFACT_TEXT_BYTES = 256 * 1024
+MAX_ARTIFACT_DOWNLOAD_BYTES = 50 * 1024 * 1024
 MAX_TRANSCRIPT_BYTES = 16 * 1024 * 1024
 _USER_REQUEST_RE = re.compile(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", re.DOTALL)
 
@@ -49,6 +57,18 @@ def read_artifact_metadata(path: Path) -> dict[str, Any]:
         return {}
 
 
+def _classify_artifact_ext(ext: str) -> str | None:
+    if ext in ARTIFACT_IMAGE_TYPES:
+        return "image"
+    if ext in (".md", ".markdown"):
+        return "markdown"
+    if ext in ARTIFACT_TEXT_EXTS:
+        return "text"
+    if ext in ARTIFACT_BINARY_EXTS:
+        return "file"
+    return None
+
+
 def safe_artifact_path(
     session_id: str,
     name: str,
@@ -56,69 +76,82 @@ def safe_artifact_path(
 ) -> tuple[str, Path]:
     sid = (session_id or "").strip()
     clean_name = (name or "").strip()
+    if clean_name.startswith("scratch/"):
+        scope = "scratch"
+        leaf = clean_name[len("scratch/"):]
+    else:
+        scope = "artifact"
+        leaf = clean_name
     if (
-        not ARTIFACT_NAME_RE.match(clean_name)
-        or ".." in clean_name
-        or clean_name.endswith(".metadata.json")
-        or ".resolved" in clean_name
+        not ARTIFACT_NAME_RE.match(leaf)
+        or "/" in leaf
+        or "\\" in leaf
+        or ".." in leaf
+        or leaf.endswith(".metadata.json")
+        or ".resolved" in leaf
     ):
         raise ValueError("Invalid artifact filename")
     brain_dir = brain_dir_for_session(sid, env=env)
-    if not brain_dir.is_dir():
+    if not brain_dir.is_dir() or brain_dir.is_symlink():
         raise FileNotFoundError("No artifacts found for this conversation")
-    target = brain_dir / clean_name
+    brain_resolved = brain_dir.resolve()
+    if scope == "scratch":
+        base_dir = brain_dir / "scratch"
+        if base_dir.is_symlink() or not base_dir.is_dir():
+            raise FileNotFoundError(f"Artifact not found: {clean_name}")
+        base_resolved = base_dir.resolve()
+        if base_resolved.parent != brain_resolved or base_resolved.name != "scratch":
+            raise ValueError("Invalid artifact path")
+    else:
+        base_dir = brain_dir
+        base_resolved = brain_resolved
+    target = base_dir / leaf
     if target.is_symlink() or not target.is_file():
         raise FileNotFoundError(f"Artifact not found: {clean_name}")
-    if target.resolve().parent != brain_dir.resolve():
+    if target.resolve().parent != base_resolved:
         raise ValueError("Invalid artifact path")
     return sid, target
 
 
-def list_artifacts(session_id: str, env: dict[str, str] | None = None) -> dict[str, Any]:
-    sid = (session_id or "").strip()
-    if not sid:
-        return {"sessionId": "", "artifacts": []}
-    brain_dir = brain_dir_for_session(sid, env=env)
-    if not brain_dir.is_dir():
-        return {"sessionId": sid, "artifacts": []}
-
-    brain_resolved = brain_dir.resolve()
+def _scan_artifact_dir(
+    directory: Path,
+    expected_parent: Path,
+    prefix: str,
+    scope: str,
+) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    for entry in brain_dir.iterdir():
-        name = entry.name
+    for entry in directory.iterdir():
+        leaf = entry.name
         if (
-            name.startswith(".")
-            or name.endswith(".metadata.json")
-            or ".resolved" in name
-            or ".." in name
-            or not ARTIFACT_NAME_RE.match(name)
+            leaf.startswith(".")
+            or leaf.endswith(".metadata.json")
+            or ".resolved" in leaf
+            or ".." in leaf
+            or not ARTIFACT_NAME_RE.match(leaf)
             or entry.is_symlink()
             or not entry.is_file()
         ):
             continue
         try:
-            if entry.resolve().parent != brain_resolved:
+            if entry.resolve().parent != expected_parent:
                 continue
             st = entry.stat()
         except OSError:
             continue
 
-        ext = entry.suffix.lower()
-        if ext in ARTIFACT_IMAGE_TYPES:
-            kind = "image"
-        elif ext in (".md", ".markdown"):
-            kind = "markdown"
-        elif ext in ARTIFACT_TEXT_EXTS:
-            kind = "text"
-        else:
+        kind = _classify_artifact_ext(entry.suffix.lower())
+        if not kind:
             continue
 
         meta = read_artifact_metadata(entry)
         items.append(
             {
-                "name": name,
+                "name": f"{prefix}{leaf}",
+                "displayName": leaf,
+                "scope": scope,
                 "kind": kind,
                 "size": st.st_size,
+                "downloadable": st.st_size <= MAX_ARTIFACT_DOWNLOAD_BYTES,
                 "mtime": st.st_mtime,
                 "updatedAt": str(meta.get("updatedAt") or ""),
                 "summary": str(meta.get("summary") or "")[:400],
@@ -126,6 +159,28 @@ def list_artifacts(session_id: str, env: dict[str, str] | None = None) -> dict[s
                 "userFacing": bool(meta.get("userFacing", True)),
             }
         )
+    return items
+
+
+def list_artifacts(session_id: str, env: dict[str, str] | None = None) -> dict[str, Any]:
+    sid = (session_id or "").strip()
+    if not sid:
+        return {"sessionId": "", "artifacts": []}
+    brain_dir = brain_dir_for_session(sid, env=env)
+    if not brain_dir.is_dir() or brain_dir.is_symlink():
+        return {"sessionId": sid, "artifacts": []}
+
+    brain_resolved = brain_dir.resolve()
+    items = _scan_artifact_dir(brain_dir, brain_resolved, "", "artifact")
+
+    scratch_dir = brain_dir / "scratch"
+    if scratch_dir.is_dir() and not scratch_dir.is_symlink():
+        try:
+            scratch_resolved = scratch_dir.resolve()
+            if scratch_resolved.parent == brain_resolved and scratch_resolved.name == "scratch":
+                items.extend(_scan_artifact_dir(scratch_dir, scratch_resolved, "scratch/", "scratch"))
+        except OSError:
+            pass
 
     items.sort(key=lambda x: (-float(x.get("mtime") or 0), x["name"]))
     return {"sessionId": sid, "artifacts": items}
@@ -136,30 +191,38 @@ def read_artifact(
     name: str,
     env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    sid, target = safe_artifact_path(session_id, name, env=env)
+    clean_name = (name or "").strip()
+    sid, target = safe_artifact_path(session_id, clean_name, env=env)
     st = target.stat()
     ext = target.suffix.lower()
+    kind = _classify_artifact_ext(ext)
+    if not kind:
+        raise ValueError(f"Unsupported artifact file type: {ext or '(none)'}")
+    scope = "scratch" if clean_name.startswith("scratch/") else "artifact"
+    rel_name = f"scratch/{target.name}" if scope == "scratch" else target.name
     meta = read_artifact_metadata(target)
     base_info: dict[str, Any] = {
         "sessionId": sid,
-        "name": target.name,
+        "name": rel_name,
+        "displayName": target.name,
+        "scope": scope,
         "size": st.st_size,
+        "downloadable": st.st_size <= MAX_ARTIFACT_DOWNLOAD_BYTES,
         "mtime": st.st_mtime,
         "updatedAt": str(meta.get("updatedAt") or ""),
         "summary": str(meta.get("summary") or "")[:400],
         "requestFeedback": bool(meta.get("requestFeedback", False)),
         "path": str(target),
     }
-    if ext in ARTIFACT_IMAGE_TYPES:
+    if kind == "image":
         return {**base_info, "kind": "image", "mimeType": ARTIFACT_IMAGE_TYPES[ext]}
-    if ext in ARTIFACT_TEXT_EXTS:
+    if kind in ("markdown", "text"):
         with target.open("rb") as f:
             raw = f.read(MAX_ARTIFACT_TEXT_BYTES + 1)
         truncated = len(raw) > MAX_ARTIFACT_TEXT_BYTES
         text = raw[:MAX_ARTIFACT_TEXT_BYTES].decode("utf-8", errors="replace")
-        kind = "markdown" if ext in (".md", ".markdown") else "text"
         return {**base_info, "kind": kind, "content": text, "truncated": truncated}
-    raise ValueError(f"Unsupported artifact file type: {ext or '(none)'}")
+    return {**base_info, "kind": "file"}
 
 
 def resolve_artifact_image(
@@ -173,6 +236,21 @@ def resolve_artifact_image(
     if not mime:
         raise ValueError("Only raster image artifacts can be served inline")
     return target.resolve(), mime
+
+
+def resolve_artifact_download(
+    session_id: str,
+    name: str,
+    env: dict[str, str] | None = None,
+) -> tuple[Path, str, str]:
+    _, target = safe_artifact_path(session_id, name, env=env)
+    ext = target.suffix.lower()
+    if not _classify_artifact_ext(ext):
+        raise ValueError(f"Unsupported artifact file type: {ext or '(none)'}")
+    st = target.stat()
+    if st.st_size > MAX_ARTIFACT_DOWNLOAD_BYTES:
+        raise ValueError("Artifact exceeds 50 MB download limit")
+    return target.resolve(), target.name, "application/octet-stream"
 
 
 def _norm_msg_prefix(text: str, limit: int = 80) -> str:
