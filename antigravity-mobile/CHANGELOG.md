@@ -2,6 +2,11 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.6.0-beta.3
+- **Quick Voice Language Pill & Long-Press Picker**:
+  - Added a compact active-language pill (`EN`, `HE`, `ES`, …) directly below the microphone icon in the chat composer
+  - Holding the mic button (~450ms on touch, or right-clicking on desktop) opens a floating language selector right above the composer — updating the expected dictation language instantly in sync with **Settings → Voice dictation** without triggering recording
+
 ## 1.6.0-beta.2
 - **mTLS & Companion App Artifact Download Fix**:
   - Fetches artifact downloads inside the authenticated WebView (`credentials: "same-origin"`) and hands off a passive-MIME `blob:` download (never assigning scriptable types like `text/html` or `image/svg+xml`) so downloads succeed in the Android HA Companion App behind mTLS reverse proxies/tunnels
