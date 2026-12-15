@@ -44,6 +44,7 @@ ADDON_OPTION_TYPES: dict[str, Any] = {
     "auto_backup_before_edit": bool,
     "enable_ha_mcp": bool,
     "enable_terminal_tab": bool,
+    "allow_non_admin_users": bool,
     "gemini_api_key": str,
 }
 

@@ -15,6 +15,7 @@ ingress: true
 ingress_port: 7681
 panel_icon: mdi:creation
 panel_title: Antigravity Beta
+panel_admin: false
 homeassistant_api: true
 hassio_api: true
 hassio_role: manager
@@ -33,6 +34,7 @@ options:
   auto_backup_before_edit: true
   enable_ha_mcp: true
   enable_terminal_tab: true
+  allow_non_admin_users: false
   gemini_api_key: ""
 schema:
   agy_auto_update: bool
@@ -43,4 +45,5 @@ schema:
   auto_backup_before_edit: bool
   enable_ha_mcp: bool
   enable_terminal_tab: bool
+  allow_non_admin_users: bool
   gemini_api_key: "password?"

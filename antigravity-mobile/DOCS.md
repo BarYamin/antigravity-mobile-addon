@@ -43,6 +43,7 @@ Prebuilt multi-architecture Docker images (**`amd64`** & **`aarch64`**) are publ
 | `auto_backup_before_edit` | `bool` | `true` | Saves timestamped copies of edited YAML files to `/data/backups/`. |
 | `enable_ha_mcp` | `bool` | `true` | Automatically probes Home Assistant's built-in *Model Context Protocol Server* integration (`/api/mcp`) on startup and wires it into `agy` using Supervisor authentication (cleanly skipped if not installed). |
 | `enable_terminal_tab` | `bool` | `true` | Runs an internal `ttyd` web terminal proxied inside the UI (accessible via **☰ → Terminal** or `/terminal`). |
+| `allow_non_admin_users` | `bool` | `false` | Allows non-admin Home Assistant users to open the Antigravity UI and Terminal via Ingress. When `false` (default), only HA administrators (`system-admin`) are allowed (`403` for non-admins, though the sidebar entry remains visible due to Home Assistant's static `panel_admin`). |
 | `gemini_api_key` | `password` | `""` | Optional Gemini API key. Leave blank to use interactive Google OAuth sign-in. |
 
 ### Execution Modes Explained

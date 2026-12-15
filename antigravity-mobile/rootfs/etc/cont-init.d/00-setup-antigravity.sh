@@ -237,6 +237,10 @@ EXEC_MODE_VAL=$(bashio::config 'execution_mode')
 ALLOW_TURBO_VAL=$(bashio::config 'allow_turbo_mode')
 WORK_DIR_VAL=$(bashio::config 'working_directory')
 TERMINAL_TAB_VAL=$(bashio::config 'enable_terminal_tab')
+ALLOW_NON_ADMIN_VAL=$(bashio::config 'allow_non_admin_users')
+if [ -z "${ALLOW_NON_ADMIN_VAL}" ] || [ "${ALLOW_NON_ADMIN_VAL}" = "null" ]; then
+    ALLOW_NON_ADMIN_VAL="false"
+fi
 
 if [ -d "/homeassistant" ]; then
     if [ ! -e "/config" ]; then
@@ -260,6 +264,7 @@ fi
         printf 'export AGY_ALLOW_TURBO=%q\n' "${ALLOW_TURBO_VAL:-false}"
         printf 'export AGY_WORK_DIR=%q\n' "${WORK_DIR_VAL}"
         printf 'export AGY_ENABLE_TERMINAL=%q\n' "${TERMINAL_TAB_VAL}"
+        printf 'export AGY_ALLOW_NON_ADMIN=%q\n' "${ALLOW_NON_ADMIN_VAL}"
         if [ -n "${GEMINI_API_KEY_VAL}" ] && [ "${GEMINI_API_KEY_VAL}" != "null" ]; then
             printf 'export GEMINI_API_KEY=%q\n' "${GEMINI_API_KEY_VAL}"
         fi

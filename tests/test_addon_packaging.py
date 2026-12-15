@@ -25,9 +25,11 @@ class TestAddonPackaging(unittest.TestCase):
         self.assertEqual(cfg["slug"], "antigravity_mobile")
         self.assertTrue(cfg["ingress"])
         self.assertEqual(cfg["ingress_port"], 7681)
+        self.assertIs(cfg.get("panel_admin"), False)
         self.assertTrue(cfg["homeassistant_api"])
         self.assertTrue(cfg["hassio_api"])
         self.assertEqual(set(cfg["options"].keys()), set(cfg["schema"].keys()))
+        self.assertIs(cfg["options"].get("allow_non_admin_users"), False)
 
         trans = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(trans["configuration"].keys()), set(cfg["options"].keys()))
