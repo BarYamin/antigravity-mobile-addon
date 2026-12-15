@@ -756,7 +756,7 @@
         if (state.settings.page) renderSettings();
         break;
       case "settings_result":
-        if (msg.ok && msg.action === "addon") state.settings.addonChanged = true;
+        if (msg.ok && msg.action === "addon" && msg.message !== "Saved and applied.") state.settings.addonChanged = true;
         if (!msg.ok && msg.action === "agy") state.settings.agyChanged = false;
         state.settings.notice = { ok: Boolean(msg.ok), text: msg.message || (msg.ok ? "Saved" : "Something went wrong") };
         if (msg.ok && msg.action === "logout") {
