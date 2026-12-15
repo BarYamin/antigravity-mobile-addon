@@ -204,6 +204,23 @@ class TestAddonPackaging(unittest.TestCase):
         self.assertFalse(minimal["emoji"])
         self.assertIn('localStorage.getItem("agy_ui_theme")', js)
 
+    def test_artifact_blob_download_security_guardrails(self) -> None:
+        server_py = (ADDON / "app/server.py").read_text(encoding="utf-8")
+        artifacts_js = (ADDON / "app/static/js/artifacts.js").read_text(encoding="utf-8")
+
+        # CSP keeps script-src strictly 'self' while allowing same-origin blob: reads
+        self.assertIn("script-src 'self';", server_py)
+        self.assertIn("connect-src 'self' blob: ws: wss:;", server_py)
+
+        # PASSIVE_DOWNLOAD_MIMES must never assign active/scriptable MIME types to blob: URLs
+        m = re.search(r"const PASSIVE_DOWNLOAD_MIMES = \{([^}]+)\};", artifacts_js, re.S)
+        self.assertIsNotNone(m, "PASSIVE_DOWNLOAD_MIMES missing from js/artifacts.js")
+        mime_block = m.group(1).lower()
+        for active_mime in ("text/html", "image/svg", "xhtml", "javascript"):
+            self.assertNotIn(active_mime, mime_block)
+        self.assertIn('credentials: "same-origin"', artifacts_js)
+        self.assertIn("URL.revokeObjectURL", artifacts_js)
+
     def test_js_syntax_with_node(self) -> None:
         js_files = sorted((ADDON / "app/static").rglob("*.js")) + [
             ADDON / "rootfs/usr/share/ttyd/link-fix.js",

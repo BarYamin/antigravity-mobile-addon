@@ -8,6 +8,33 @@
   const DOWNLOAD_ICON =
     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
   const MAX_SHARE_BYTES = 20 * 1024 * 1024;
+  // Strictly passive, non-scriptable MIME types for same-origin blob: downloads
+  // (never assign text/html, image/svg+xml, application/xhtml+xml, or text/javascript).
+  const PASSIVE_DOWNLOAD_MIMES = {
+    pdf: "application/pdf",
+    png: "image/png",
+    jpg: "image/jpeg",
+    jpeg: "image/jpeg",
+    webp: "image/webp",
+    gif: "image/gif",
+    zip: "application/zip",
+    csv: "text/csv",
+    json: "application/json",
+    txt: "text/plain",
+    md: "text/plain",
+    markdown: "text/plain",
+    log: "text/plain",
+    yaml: "text/plain",
+    yml: "text/plain",
+  };
+
+  function safeDownloadMime(filename) {
+    const clean = String(filename || "");
+    const dot = clean.lastIndexOf(".");
+    if (dot < 0) return "application/octet-stream";
+    const ext = clean.slice(dot + 1).toLowerCase();
+    return PASSIVE_DOWNLOAD_MIMES[ext] || "application/octet-stream";
+  }
 
   function formatByteSize(bytes) {
     const n = Number(bytes || 0);
@@ -44,6 +71,48 @@
     showToast,
     markdown,
   }) {
+    async function triggerBlobDownload(url, filename, triggerEl) {
+      if (triggerEl && triggerEl.dataset.downloading === "1") return;
+      if (triggerEl) {
+        triggerEl.dataset.downloading = "1";
+        triggerEl.setAttribute("aria-busy", "true");
+      }
+      try {
+        // Fetch inside the authenticated WebView (carries mTLS client certs and
+        // HA Ingress session cookies) so mobile Companion Apps save via blob:
+        // instead of handing an unauthenticated HTTPS URL to system DownloadManager.
+        const resp = await fetch(url, { credentials: "same-origin" });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        const buf = await resp.arrayBuffer();
+        const blob = new Blob([buf], { type: safeDownloadMime(filename) });
+        const blobUrl = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = blobUrl;
+        a.download = filename || "artifact";
+        a.style.display = "none";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(blobUrl), 60_000);
+      } catch (err) {
+        const msg = err && err.message ? err.message : "Network error";
+        showToast(`Download failed (${msg})`);
+      } finally {
+        if (triggerEl) {
+          delete triggerEl.dataset.downloading;
+          triggerEl.removeAttribute("aria-busy");
+        }
+      }
+    }
+
+    function wireDownloadLink(linkEl, url, filename) {
+      linkEl.addEventListener("click", (ev) => {
+        if (ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+        ev.preventDefault();
+        triggerBlobDownload(url, filename, linkEl);
+      });
+    }
+
     function openList(sessionId) {
       openInfoModal(
         "Conversation Artifacts",
@@ -136,13 +205,16 @@
         rowWrap.appendChild(row);
 
         if (a.downloadable !== false) {
+          const fileName = artifactFilename(a.name, a.displayName);
+          const dlUrl = artifactUrl(sid, a.name, { download: true });
           const dl = document.createElement("a");
           dl.className = "artifact-dl-btn";
-          dl.href = artifactUrl(sid, a.name, { download: true });
-          dl.setAttribute("download", artifactFilename(a.name, a.displayName));
-          dl.title = `Download ${artifactFilename(a.name, a.displayName)}`;
-          dl.setAttribute("aria-label", `Download ${artifactFilename(a.name, a.displayName)}`);
+          dl.href = dlUrl;
+          dl.setAttribute("download", fileName);
+          dl.title = `Download ${fileName}`;
+          dl.setAttribute("aria-label", `Download ${fileName}`);
           dl.innerHTML = DOWNLOAD_ICON;
+          wireDownloadLink(dl, dlUrl, fileName);
           rowWrap.appendChild(dl);
         }
 
@@ -177,6 +249,7 @@
         dlBtn.href = downloadHref;
         dlBtn.setAttribute("download", fileLabel);
         dlBtn.textContent = "Download";
+        wireDownloadLink(dlBtn, downloadHref, fileLabel);
         actions.appendChild(dlBtn);
 
         if (
@@ -193,14 +266,14 @@
             try {
               const resp = await fetch(downloadHref, { credentials: "same-origin" });
               if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-              const blob = await resp.blob();
-              const file = new File([blob], fileLabel, {
-                type: art.mimeType || blob.type || "application/octet-stream",
+              const buf = await resp.arrayBuffer();
+              const file = new File([buf], fileLabel, {
+                type: safeDownloadMime(fileLabel),
               });
               if (navigator.canShare({ files: [file] })) {
                 await navigator.share({ files: [file], title: fileLabel });
               } else {
-                dlBtn.click();
+                triggerBlobDownload(downloadHref, fileLabel, dlBtn);
               }
             } catch (err) {
               if (!err || err.name !== "AbortError") {
@@ -291,6 +364,7 @@
           primaryDl.href = downloadHref;
           primaryDl.setAttribute("download", fileLabel);
           primaryDl.textContent = `Download ${fileLabel}`;
+          wireDownloadLink(primaryDl, downloadHref, fileLabel);
           card.appendChild(primaryDl);
         } else {
           const tooBig = document.createElement("div");
