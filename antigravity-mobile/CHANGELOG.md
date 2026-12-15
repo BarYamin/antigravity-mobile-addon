@@ -2,6 +2,11 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.6.0-beta.2
+- **mTLS & Companion App Artifact Download Fix**:
+  - Fetches artifact downloads inside the authenticated WebView (`credentials: "same-origin"`) and hands off a passive-MIME `blob:` download (never assigning scriptable types like `text/html` or `image/svg+xml`) so downloads succeed in the Android HA Companion App behind mTLS reverse proxies/tunnels
+  - Updated `_INDEX_CSP` `connect-src` to `'self' blob: ws: wss:` (keeping `script-src 'self'` strictly unchanged) so the Companion App's WebView blob reader can save downloaded files
+
 ## 1.6.0-beta.1
 - **Conversation Artifact & Scratch File Downloads**:
   - Added 1-tap **Download** buttons in `/artifact` (both per-row and in the viewer toolbar) plus a mobile **Share** button (via Web Share API when supported) for saving to Files/Photos
