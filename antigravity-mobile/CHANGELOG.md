@@ -2,6 +2,11 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.7.0-beta.1
+- **Opt-In Per-User Non-Admin Allowlist & Restrictions** ([#7](https://github.com/BarYamin/antigravity-mobile-addon/pull/7) by @domgrimm):
+  - Added an HA-Configuration-only `allowed_non_admin_users` allowlist (default `[]` = admins only) matching exact HA usernames or user IDs verified authoritatively via HA Core `config/auth/list` (failing closed when unavailable)
+  - Restricted allowlisted non-admin users from `/terminal` (including live revocation of active chat and terminal WebSockets), `settings_update`, `settings_action`, `restart_acp`, Google sign-in flows, and `turbo` mode (`set_mode` and `set_config`), with matching UI guards and explicit security warnings in `DOCS.md` and `translations/en.yaml`
+
 ## 1.6.1-beta.1
 - **Markdown Nested List Numbering Fix**:
   - Replaced flat list state in `js/markdown.js` with an indentation-aware list stack so nested bullets inside numbered items stay inside their parent `<li>` instead of resetting numbering back to `1.`
