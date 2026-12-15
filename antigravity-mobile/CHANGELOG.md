@@ -2,6 +2,13 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.7.0-beta.3
+- **Side Question (`/btw`) Support via Native ACP `session/fork`**:
+  - Added `/btw <question>` to ask quick read-only side questions at any time—including mid-turn while the main agent is busy—without interrupting the running turn or adding anything to the main chat history
+  - Added a mobile-first dismissible `/btw` card docked above the composer (`static/js/btw.js`) with live streaming Markdown answers, collapsible tool-call summaries, **Stop**, **Copy**, **`‹ / ›`** history cycling per conversation, bare `/btw` to reopen the last answer, and **`Esc`** to stop/dismiss
+  - Auto-denies approval-requiring tool prompts inside `/btw` (`reject_once` / `cancelled`) so read-only allowed tools run seamlessly without popping competing permission modals mid-turn
+  - Keeps ephemeral `/btw` forks hidden from the Conversations sidebar and cleans them up automatically, with a **"Continue as Chat →"** button to promote any completed `/btw` fork into a regular conversation
+
 ## 1.7.0-beta.2
 - **Hybrid ACP `/usage` & Live Session Token Metrics**:
   - Uses `agy acp`'s native `/usage` command (~5× faster than spawning `agy usage --json`) whenever ACP is connected, advertises `usage`, and the active session is idle—without making a model call or polluting chat history
