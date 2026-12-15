@@ -189,6 +189,10 @@
     }
 
     function agyUpdate(patch) {
+      if (state.isAdmin === false) {
+        showToast("Administrator access required.");
+        return;
+      }
       const d = sData();
       if (d.agy) Object.assign(d.agy, patch);
       const keys = Object.keys(patch || {});
@@ -200,6 +204,10 @@
     }
 
     function addonUpdate(patch) {
+      if (state.isAdmin === false) {
+        showToast("Administrator access required.");
+        return;
+      }
       const d = sData();
       if (d.addon) Object.assign(d.addon, patch);
       sendWS({ type: "settings_update", scope: "addon", patch });
@@ -207,6 +215,10 @@
     }
 
     function settingsAction(action, args = {}) {
+      if (state.isAdmin === false) {
+        showToast("Administrator access required.");
+        return;
+      }
       state.settings.busy[action + ":" + (args.name || "")] = true;
       state.settings.confirmKey = null;
       sendWS({ type: "settings_action", action, args });
@@ -514,7 +526,8 @@
       const addon = d.addon || {};
       const c = getSessionControls();
       const pct = contextPercent();
-      const addonLocked = !addon.available;
+      const readOnlyNonAdmin = state.isAdmin === false;
+      const addonLocked = !addon.available || readOnlyNonAdmin;
       const mcp = d.mcp || [];
       const mcpOn = mcp.filter((m) => m.enabled).length;
       const harness = d.harness || {};
@@ -525,17 +538,25 @@
         { class: "set-status" },
         h("span", { class: "conn-dot " + (state.acpConnected ? "online" : "offline"), "aria-hidden": "true" }),
         h("span", { class: "set-status-text", text: `agy ${d.version || state.agentVersion || ""} · ${state.acpConnected ? "connected" : "not connected"}` }),
-        btn("Restart agy", () => {
-          state.settings.agyChanged = false;
-          showToast("Restarting agy…");
-          sendWS({ type: "restart_acp" });
-        })
+        readOnlyNonAdmin
+          ? null
+          : btn("Restart agy", () => {
+              state.settings.agyChanged = false;
+              showToast("Restarting agy…");
+              sendWS({ type: "restart_acp" });
+            })
       );
 
-      const modeOptions = ["default", "accept-edits", "auto", "plan"].concat(addon.allow_turbo_mode ? ["turbo"] : []);
+      const allowedList = Array.isArray(addon.allowed_non_admin_users) ? addon.allowed_non_admin_users : [];
+      const modeOptions = ["default", "accept-edits", "auto", "plan"].concat(
+        addon.allow_turbo_mode && !readOnlyNonAdmin ? ["turbo"] : []
+      );
 
       return [
         status,
+        readOnlyNonAdmin
+          ? setNote("Signed in as a non-admin Home Assistant user. Add-on options, settings updates, Turbo mode, account login, and Terminal access require an administrator.")
+          : null,
         loadingNote(),
         setHeader("This chat", "session/set_config_option"),
         setGroup(
@@ -549,10 +570,10 @@
         setGroup(
           linkRow("Default model", agy.model || "agy default", "session", "model"),
           toggleRow("Fast responses", "runningLightSpeed", agy.runningLightSpeed === "fast", (on) =>
-            agyUpdate({ runningLightSpeed: on ? "fast" : "" })
+            agyUpdate({ runningLightSpeed: on ? "fast" : "" }), { disabled: readOnlyNonAdmin }
           ),
           toggleRow("Access outside workspace", "allowNonWorkspaceAccess", Boolean(agy.allowNonWorkspaceAccess), (on) =>
-            agyUpdate({ allowNonWorkspaceAccess: on })
+            agyUpdate({ allowNonWorkspaceAccess: on }), { disabled: readOnlyNonAdmin }
           ),
           linkRow("Working directory", addon.working_directory || state.workingDir || "/homeassistant", "permissions", "working_directory"),
           linkRow("Extra directories", String((agy.additionalDirectories || []).length), "permissions", "additionalDirectories"),
@@ -597,12 +618,19 @@
           toggleRow("Safety and validation hooks", "enable_safety_hooks", addon.enable_safety_hooks !== false, (on) => addonUpdate({ enable_safety_hooks: on }), { disabled: addonLocked }),
           toggleRow("Back up YAML before edits", "auto_backup_before_edit", addon.auto_backup_before_edit !== false, (on) => addonUpdate({ auto_backup_before_edit: on }), { disabled: addonLocked }),
           toggleRow("Connect Home Assistant MCP", "enable_ha_mcp", addon.enable_ha_mcp !== false, (on) => addonUpdate({ enable_ha_mcp: on }), { disabled: addonLocked }),
+          valueRow(
+            "Non-admin access",
+            allowedList.length ? `${allowedList.length} allowed · HA config` : "Admins only · HA config",
+            "allowed_non_admin_users"
+          ),
           valueRow("Terminal tab", addon.enable_terminal_tab === false ? "Off · HA config" : "On · HA config", "enable_terminal_tab")
         ),
         setNote(
-          addonLocked
+          readOnlyNonAdmin
+            ? "Add-on configuration is managed by a Home Assistant administrator in Settings → Apps → Antigravity Mobile → Configuration."
+            : addonLocked
             ? "Add-on options can only be changed when this runs as a Home Assistant add-on."
-            : "Add-on options take effect after the add-on restarts. Turbo mode and Terminal tab are managed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."
+            : "Add-on options take effect after the add-on restarts. Non-admin allowlist, Turbo mode, and Terminal tab are managed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."
         ),
 
         setHeader("Account & system"),
@@ -623,7 +651,7 @@
         h(
           "div",
           { class: "set-actions" },
-          btn("Open terminal", openTerminalView),
+          readOnlyNonAdmin ? null : btn("Open terminal", openTerminalView),
           btn("Slash commands", () => renderHelpModal())
         ),
       ];
@@ -646,8 +674,19 @@
       const modeRows = c.modeOptions.map((m) =>
         radioRow(m.name, m.description || MODE_DESCRIPTIONS[m.value] || "", m.value, m.value === c.effectiveMode, () => setSessionMode(m.value))
       );
-      if (!state.allowTurbo) {
-        modeRows.push(radioRow("Turbo", "Skips every permission prompt. Enable allow_turbo_mode in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration.", "turbo", false, null, { disabled: true }));
+      if (!state.allowTurbo || state.isAdmin === false) {
+        modeRows.push(
+          radioRow(
+            "Turbo",
+            state.isAdmin === false
+              ? "Turbo mode is restricted to Home Assistant administrators."
+              : "Skips every permission prompt. Enable allow_turbo_mode in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration.",
+            "turbo",
+            false,
+            null,
+            { disabled: true }
+          )
+        );
       }
       const pct = contextPercent();
       const activeName = c.activeModel ? c.activeModel.name : "";

@@ -44,11 +44,12 @@ ADDON_OPTION_TYPES: dict[str, Any] = {
     "auto_backup_before_edit": bool,
     "enable_ha_mcp": bool,
     "enable_terminal_tab": bool,
+    "allowed_non_admin_users": list,
     "gemini_api_key": str,
 }
 
 # Security boundaries that must be opted into from Home Assistant's App Configuration tab.
-HA_ONLY_ADDON_OPTIONS = {"allow_turbo_mode", "enable_terminal_tab"}
+HA_ONLY_ADDON_OPTIONS = {"allow_turbo_mode", "enable_terminal_tab", "allowed_non_admin_users"}
 
 CONVERSATION_AGES = {"7d", "30d", "90d", "180d"}
 
@@ -326,6 +327,9 @@ class SettingsManager:
                 value = value.strip()
                 if key == "working_directory" and not value.startswith("/"):
                     raise SettingsError("working_directory must be an absolute path")
+            elif kind is list:
+                if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                    raise SettingsError(f"{key} must be a list of strings")
             elif isinstance(kind, tuple):
                 if value not in kind:
                     raise SettingsError(f"{key} must be one of: {', '.join(kind)}")
