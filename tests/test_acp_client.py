@@ -1726,6 +1726,272 @@ for raw in sys.stdin:
         finally:
             await client.stop()
 
+    async def test_btw_runs_mid_turn_auto_denies_permissions_and_promotes_cleanly(self) -> None:
+        import tempfile
+
+        fake_btw_server = r"""
+import json, sys, threading, time
+
+lock = threading.Lock()
+state = {
+    "fork_counter": 0,
+    "closed": [],
+    "cancelled": [],
+    "perm_outcomes": [],
+    "sessions": [{"sessionId": "sess-main", "title": "Main Chat"}],
+    "perm_event": threading.Event(),
+    "last_perm_res": None,
+}
+
+def send(obj):
+    with lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+def run_main_turn(mid, sid):
+    time.sleep(0.25)
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Main finished"}},
+        },
+    })
+    send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+
+def run_btw_turn(mid, sid):
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-1", "name": "read_file", "title": "Read app.py", "status": "completed"},
+        },
+    })
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": sid,
+            "update": {"sessionUpdate": "tool_call", "toolCallId": "tc-2", "name": "run_command", "title": "Run shell", "status": "in_progress"},
+        },
+    })
+    # Request permission on fork -> client must auto-deny with reject_once
+    state["perm_event"].clear()
+    send({
+        "jsonrpc": "2.0",
+        "id": "perm-btw-1",
+        "method": "session/request_permission",
+        "params": {
+            "sessionId": sid,
+            "toolCall": {"toolCallId": "tc-2", "name": "run_command"},
+            "options": [
+                {"optionId": "allow_once", "kind": "allow_once", "name": "Allow"},
+                {"optionId": "reject_once", "kind": "reject_once", "name": "Reject"},
+            ],
+        },
+    })
+    state["perm_event"].wait(timeout=3.0)
+    outcome = state["last_perm_res"]
+    send({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": {
+            "sessionId": sid,
+            "update": {
+                "sessionUpdate": "agent_message_chunk",
+                "content": {"type": "text", "text": f"Side answer (perm={outcome})"},
+            },
+        },
+    })
+    send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    if "result" in msg and msg.get("id") == "perm-btw-1":
+        out = ((msg.get("result") or {}).get("outcome") or {}).get("optionId") or ((msg.get("result") or {}).get("outcome") or {}).get("outcome")
+        state["perm_outcomes"].append(out)
+        state["last_perm_res"] = out
+        state["perm_event"].set()
+        continue
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "FakeAgy", "version": "1.5.31"}, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"fork": {}, "close": {}, "list": {}, "load": {}}}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-main", "modes": {"currentModeId": "default", "availableModes": []}}})
+    elif method == "session/fork":
+        state["fork_counter"] += 1
+        fsid = f"sess-btw-{state['fork_counter']}"
+        state["sessions"].append({"sessionId": fsid, "title": "Forked"})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": fsid, "modes": {"currentModeId": "default", "availableModes": []}}})
+    elif method == "session/close":
+        state["closed"].append(params.get("sessionId"))
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/cancel":
+        state["cancelled"].append(params.get("sessionId"))
+    elif method == "session/list":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessions": list(state["sessions"])}})
+    elif method == "session/load":
+        sid = params.get("sessionId")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": []}}})
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        if sid == "sess-main":
+            threading.Thread(target=run_main_turn, args=(mid, sid), daemon=True).start()
+        else:
+            threading.Thread(target=run_btw_turn, args=(mid, sid), daemon=True).start()
+"""
+        events: list[dict] = []
+
+        async def on_event(ev: dict) -> None:
+            events.append(ev)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            meta_file = Path(tmp) / "session_meta.json"
+            client = ACPClient(
+                cwd="/tmp",
+                command=[sys.executable, "-u", "-c", fake_btw_server],
+                meta_path=meta_file,
+            )
+            client.subscribe(on_event)
+            try:
+                await client.start()
+                await client.new_session()
+
+                # Start a long main turn
+                await client.send_prompt("Main task")
+                self.assertTrue(client.is_running)
+
+                # Launch /btw mid-turn while main task is still running
+                started = await client.start_btw("Where is retry configured?")
+                btw_id = started["btwId"]
+                fork_sid = started["forkSessionId"]
+                self.assertEqual(fork_sid, "sess-btw-1")
+
+                # Wait for /btw task to finish
+                btw_task = client._btw_tasks.get(btw_id)
+                if btw_task:
+                    await asyncio.wait_for(btw_task, timeout=4.0)
+
+                # Main task should still finish cleanly and unpolluted
+                main_task = client._running_tasks.get("sess-main")
+                if main_task:
+                    await asyncio.wait_for(main_task, timeout=4.0)
+
+                # No permission modal was ever popped; permission was auto-denied with reject_once
+                self.assertFalse(any(e.get("type") == "permission_request" for e in events))
+                self.assertEqual(client._pending_permissions, {})
+
+                btw_end_events = [e for e in events if e.get("type") == "btw_end"]
+                self.assertEqual(len(btw_end_events), 1)
+                done_item = btw_end_events[0]["item"]
+                self.assertEqual(done_item["status"], "done")
+                self.assertIn("perm=reject_once", done_item["answer"])
+                self.assertIn("run_command", done_item["deniedTools"])
+                self.assertEqual(len(done_item["tools"]), 2)
+
+                # Main timeline has ONLY main turn; unpromoted fork is hidden from sidebar
+                main_texts = [(i["type"], i["text"]) for i in client.snapshot()["timeline"]]
+                self.assertEqual(main_texts, [("user", "Main task"), ("assistant", "Main finished")])
+                listed_before = await client.list_sessions()
+                self.assertEqual([s["sessionId"] for s in listed_before], ["sess-main"])
+
+                # Promote /btw fork into a real conversation
+                promoted = await client.promote_btw(btw_id)
+                self.assertEqual(promoted["sessionId"], fork_sid)
+                self.assertEqual(client.active_session_id, fork_sid)
+                listed_after = [s["sessionId"] for s in promoted["sessions"]]
+                self.assertIn(fork_sid, listed_after)
+            finally:
+                await client.stop()
+
+    async def test_cancel_btw_only_cancels_fork_not_main_session(self) -> None:
+        import tempfile
+
+        fake_cancel_server = r"""
+import json, sys, threading, time
+
+lock = threading.Lock()
+cancel_events = {}
+cancelled_ids = []
+
+def send(obj):
+    with lock:
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+def run_slow(mid, sid):
+    ev = cancel_events.setdefault(sid, threading.Event())
+    if ev.wait(timeout=0.35):
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "cancelled"}})
+    else:
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": f"Done {sid}"}}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "FakeAgy", "version": "1.5.31"}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-main", "modes": {"currentModeId": "default", "availableModes": []}}})
+    elif method == "session/fork":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-btw-cancel", "modes": {"currentModeId": "default", "availableModes": []}}})
+    elif method == "session/close":
+        send({"jsonrpc": "2.0", "id": mid, "result": {}})
+    elif method == "session/cancel":
+        sid = params.get("sessionId")
+        cancelled_ids.append(sid)
+        cancel_events.setdefault(sid, threading.Event()).set()
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        threading.Thread(target=run_slow, args=(mid, sid), daemon=True).start()
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            client = ACPClient(
+                cwd="/tmp",
+                command=[sys.executable, "-u", "-c", fake_cancel_server],
+                meta_path=Path(tmp) / "session_meta.json",
+            )
+            try:
+                await client.start()
+                await client.new_session()
+                await client.send_prompt("Keep running")
+                started = await client.start_btw("Slow side question")
+                btw_id = started["btwId"]
+
+                cancelled = await client.cancel_btw(btw_id)
+                self.assertTrue(cancelled)
+                btw_task = client._btw_tasks.get(btw_id)
+                if btw_task:
+                    await asyncio.wait_for(btw_task, timeout=3.0)
+
+                main_task = client._running_tasks.get("sess-main")
+                if main_task:
+                    await asyncio.wait_for(main_task, timeout=3.0)
+
+                btw_item = client._find_btw(btw_id)
+                assert btw_item is not None
+                self.assertEqual(btw_item.status, "cancelled")
+                # Main session completed normally without being cancelled
+                self.assertEqual(
+                    [(i["type"], i["text"]) for i in client.snapshot()["timeline"]],
+                    [("user", "Keep running"), ("assistant", "Done sess-main")],
+                )
+            finally:
+                await client.stop()
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

@@ -778,6 +778,23 @@ async def _dispatch_ws_command(
             await client.remove_queued_prompt(item_id=data.get("id"))
         elif cmd == "cancel":
             await client.cancel_turn()
+        elif cmd == "btw_ask":
+            question = str(data.get("question") or "").strip()
+            if not question:
+                await send_json({"type": "error", "error": "Usage: /btw <question>"})
+                return
+            await client.start_btw(question)
+        elif cmd == "btw_cancel":
+            btw_id = str(data.get("btwId") or "").strip() or None
+            await client.cancel_btw(btw_id)
+        elif cmd == "btw_promote":
+            btw_id = str(data.get("btwId") or "").strip()
+            if not btw_id:
+                await send_json({"type": "error", "error": "Missing btwId"})
+                return
+            res = await client.promote_btw(btw_id)
+            await broadcast_all({"type": "sessions_list", "sessions": res["sessions"]})
+            await send_json({"type": "btw_promoted", "btwId": btw_id, "sessionId": res["sessionId"]})
         elif cmd == "permission_response":
             ok = await client.respond_permission(
                 request_id=str(data.get("requestId") or ""),

@@ -69,6 +69,7 @@
     typingLabel: $("typing-label"),
     btnScrollBottom: $("btn-scroll-bottom"),
     slashPopover: $("slash-popover"),
+    btwCard: $("btw-card"),
     queuePreview: $("queue-preview"),
     attachmentsPreview: $("attachments-preview"),
     fileInput: $("file-input"),
@@ -159,6 +160,7 @@
 
   let voice = null;
   let artifacts = null;
+  let btwCtrl = null;
   let settingsCtrl = null;
 
   function setUiTheme(id) {
@@ -710,6 +712,7 @@
           state.loadingOlderHistory = false;
           renderTimeline();
         }
+        if (btwCtrl) btwCtrl.handleError();
         showToast(msg.error || "Error");
         break;
       case "older_history": {
@@ -797,6 +800,21 @@
         }
         break;
       }
+      case "btw_start":
+        if (btwCtrl) btwCtrl.handleStart(msg);
+        break;
+      case "btw_chunk":
+        if (btwCtrl) btwCtrl.handleChunk(msg);
+        break;
+      case "btw_tool":
+        if (btwCtrl) btwCtrl.handleTool(msg);
+        break;
+      case "btw_end":
+        if (btwCtrl) btwCtrl.handleEnd(msg);
+        break;
+      case "btw_promoted":
+        if (btwCtrl) btwCtrl.handlePromoted(msg);
+        break;
     }
   }
 
@@ -890,6 +908,7 @@
     renderPermissions();
     renderBackgroundActivities();
     renderQueue();
+    if (btwCtrl) btwCtrl.syncFromState(s.btwItems || []);
     renderSessions();
     updateRunningUI();
     updateBackgroundRunningBadge();
@@ -2133,6 +2152,8 @@
     } else if (els.slashPopover && !els.slashPopover.classList.contains("hidden")) {
       hideSlashPopover();
       e.preventDefault();
+    } else if (btwCtrl && btwCtrl.handleEscape()) {
+      e.preventDefault();
     }
   });
 
@@ -2151,6 +2172,21 @@
     if (!state.attachments.length && text.startsWith("/")) {
       const cmdToken = text.slice(1).split(/\s+/)[0].toLowerCase();
       const rest = text.slice(1 + cmdToken.length).trim();
+      if (cmdToken === "btw") {
+        els.promptInput.value = "";
+        autoResizeInput();
+        hideSlashPopover();
+        updateSendEnabled();
+        if (rest) {
+          if (btwCtrl) btwCtrl.ask(rest);
+        } else if (btwCtrl && !btwCtrl.reopenOrPrompt()) {
+          els.promptInput.value = "/btw ";
+          els.promptInput.focus();
+          autoResizeInput();
+          updateSendEnabled();
+        }
+        return;
+      }
       if (cmdToken === "artifact" || cmdToken === "artifacts") {
         els.promptInput.value = "";
         autoResizeInput();
@@ -2201,6 +2237,7 @@
 
   // Slash command menu (Local instant menus + ACP skills/workflows + HA shortcuts)
   const localSlashCommands = [
+    { name: "btw", description: "Ask a read-only side question without interrupting the agent", tag: "app", instant: false },
     { name: "artifact", description: "View artifacts produced in this conversation", tag: "app", instant: true },
     { name: "usage", description: "Show session tokens, context & account quota", tag: "app", instant: true },
     { name: "model", description: "Open model & thinking level selector", tag: "app", instant: true },
@@ -2734,6 +2771,14 @@
     openInfoModal,
     showToast,
     markdown,
+  });
+  btwCtrl = window.AgBtw.createBtwController({
+    cardEl: els.btwCard,
+    state,
+    sendWS,
+    renderMarkdown,
+    wireCopyButtons,
+    showToast,
   });
   settingsCtrl = window.AgSettings.createSettingsController({
     els,

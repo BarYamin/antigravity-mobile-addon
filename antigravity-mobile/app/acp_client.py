@@ -213,6 +213,13 @@ INITIAL_SYNC_MAX_ITEMS = 80
 INITIAL_SYNC_MAX_BYTES = 900_000
 HISTORY_PAGE_MAX_ITEMS = 60
 HISTORY_PAGE_MAX_BYTES = 500_000
+MAX_BTW_PER_SESSION = 5
+
+_BTW_PROMPT_PREFIX = (
+    "[Side question (/btw) — stay read-only: answer concisely using this conversation and "
+    "read-only inspection only. Do not edit files, run mutating commands, start subagents, "
+    "or schedule background tasks unless explicitly asked.]\n\n"
+)
 
 
 def _utc_now_iso() -> str:
@@ -264,6 +271,36 @@ class PendingPermission:
             "sessionId": self.session_id,
             "toolCall": self.params.get("toolCall") or {},
             "options": self.params.get("options") or [],
+            "createdAt": self.created_at,
+        }
+
+
+@dataclass
+class BtwItem:
+    btw_id: str
+    parent_session_id: str
+    fork_session_id: str
+    question: str
+    answer: str = ""
+    tools: list[dict[str, Any]] = field(default_factory=list)
+    denied_tools: list[str] = field(default_factory=list)
+    status: str = "running"  # running | done | cancelled | error
+    error: str = ""
+    promoted: bool = False
+    created_at: str = field(default_factory=_utc_now_iso)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "btwId": self.btw_id,
+            "parentSessionId": self.parent_session_id,
+            "forkSessionId": self.fork_session_id,
+            "question": self.question,
+            "answer": self.answer,
+            "tools": list(self.tools),
+            "deniedTools": list(self.denied_tools),
+            "status": self.status,
+            "error": self.error,
+            "promoted": self.promoted,
             "createdAt": self.created_at,
         }
 
@@ -373,6 +410,9 @@ class ACPClient:
         self._usage_probe_lock = asyncio.Lock()
         self._internal_usage_buffers: dict[str, list[str]] = {}
         self._internal_usage_events: dict[str, asyncio.Event] = {}
+        self._btw_history: dict[str, list[BtwItem]] = {}
+        self._btw_by_fork: dict[str, BtwItem] = {}
+        self._btw_tasks: dict[str, asyncio.Task[None]] = {}
 
     def _waiting_session_ids(self) -> list[str]:
         ids: list[str] = []
@@ -722,6 +762,8 @@ class ACPClient:
             item = dict(s)
             sid = str(item.get("sessionId") or "")
             meta = self._session_meta.get(sid) or {}
+            if meta.get("btwHidden") is True:
+                continue
             if meta.get("deleted") is True and sid != self.active_session_id and sid not in self._running_tasks:
                 continue
             custom_title = str(meta.get("title") or "").strip()
@@ -1043,6 +1085,13 @@ class ACPClient:
             if not task.done():
                 task.cancel()
         self._running_tasks.clear()
+        for task in list(self._btw_tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._btw_tasks.clear()
+        for btw in list(self._btw_by_fork.values()):
+            if btw.status == "running":
+                btw.status = "cancelled"
         self._unread_sessions.clear()
         self._awaiting_input_sessions.clear()
         self._session_states.clear()
@@ -1208,8 +1257,53 @@ class ACPClient:
             await self._handle_session_update(params)
 
     async def _handle_permission_request(self, rpc_id: Any, params: dict[str, Any]) -> None:
-        req_id = str(uuid.uuid4())
         session_id = params.get("sessionId") or self.active_session_id or ""
+        btw = self._btw_by_fork.get(session_id) if session_id else None
+        if btw is not None and not btw.promoted:
+            # CLI-style /btw: never pop competing permission modals; auto-deny approval prompts
+            # so read-only allowed tools run seamlessly and /btw stays non-intrusive.
+            options = params.get("options") or []
+            reject_id: str | None = None
+            for opt in options:
+                if not isinstance(opt, dict):
+                    continue
+                kind = str(opt.get("kind") or "").lower()
+                opt_id = str(opt.get("optionId") or "")
+                if kind in ("reject_once", "reject", "deny", "reject_always") or (
+                    opt_id and ("reject" in opt_id.lower() or "deny" in opt_id.lower())
+                ):
+                    reject_id = opt_id
+                    if kind == "reject_once":
+                        break
+            if reject_id:
+                result: dict[str, Any] = {"outcome": {"outcome": "selected", "optionId": reject_id}}
+            else:
+                result = {"outcome": {"outcome": "cancelled"}}
+            await self._write_json({"jsonrpc": "2.0", "id": rpc_id, "result": result})
+
+            tc = params.get("toolCall") or {}
+            tool_name = str(tc.get("name") or tc.get("title") or tc.get("kind") or "tool").strip()
+            if tool_name and tool_name not in btw.denied_tools:
+                btw.denied_tools.append(tool_name)
+            tc_id = str(tc.get("toolCallId") or "")
+            if tc_id:
+                for t in btw.tools:
+                    if t.get("toolCallId") == tc_id:
+                        t["status"] = "denied"
+                        break
+            if btw.parent_session_id == self.active_session_id:
+                await self._broadcast(
+                    {
+                        "type": "btw_tool",
+                        "btwId": btw.btw_id,
+                        "parentSessionId": btw.parent_session_id,
+                        "tools": list(btw.tools),
+                        "deniedTools": list(btw.denied_tools),
+                    }
+                )
+            return
+
+        req_id = str(uuid.uuid4())
         perm = PendingPermission(
             request_id=req_id,
             rpc_id=rpc_id,
@@ -1248,8 +1342,72 @@ class ACPClient:
         await self._broadcast_session_statuses()
         return True
 
+    async def _handle_btw_update(self, btw: BtwItem, update: dict[str, Any]) -> None:
+        kind = update.get("sessionUpdate")
+        is_active_parent = btw.parent_session_id == self.active_session_id
+
+        if kind == "agent_message_chunk":
+            content = update.get("content") or {}
+            text = content.get("text", "") if content.get("type") == "text" else ""
+            if text:
+                if len(btw.answer) < MAX_TEXT_ITEM_CHARS:
+                    btw.answer += text
+                    if len(btw.answer) > MAX_TEXT_ITEM_CHARS:
+                        btw.answer = _truncate_str(btw.answer, MAX_TEXT_ITEM_CHARS)
+                if is_active_parent:
+                    await self._broadcast(
+                        {
+                            "type": "btw_chunk",
+                            "btwId": btw.btw_id,
+                            "parentSessionId": btw.parent_session_id,
+                            "text": text,
+                        }
+                    )
+            return
+
+        if kind in ("tool_call", "tool_call_update"):
+            tc_id = str(update.get("toolCallId") or "")
+            raw_name = str(update.get("name") or update.get("title") or update.get("kind") or "").strip()
+            raw_title = str(update.get("title") or raw_name or "Tool").strip()
+            status = str(update.get("status") or ("completed" if kind == "tool_call_update" else "in_progress"))
+            existing = next((t for t in btw.tools if tc_id and t.get("toolCallId") == tc_id), None)
+            if existing is None:
+                if len(btw.tools) < 40:
+                    btw.tools.append(
+                        {
+                            "toolCallId": tc_id or f"btw-tc-{len(btw.tools) + 1}",
+                            "name": raw_name or raw_title,
+                            "title": _truncate_str(raw_title, 120),
+                            "status": status,
+                        }
+                    )
+            else:
+                if raw_name:
+                    existing["name"] = raw_name
+                if raw_title:
+                    existing["title"] = _truncate_str(raw_title, 120)
+                if existing.get("status") != "denied":
+                    existing["status"] = status
+            if is_active_parent:
+                await self._broadcast(
+                    {
+                        "type": "btw_tool",
+                        "btwId": btw.btw_id,
+                        "parentSessionId": btw.parent_session_id,
+                        "tools": list(btw.tools),
+                        "deniedTools": list(btw.denied_tools),
+                    }
+                )
+            return
+
     async def _handle_session_update(self, params: dict[str, Any]) -> None:
         session_id = params.get("sessionId") or self.active_session_id
+        if session_id:
+            btw = self._btw_by_fork.get(session_id)
+            if btw is not None and not btw.promoted:
+                await self._handle_btw_update(btw, params.get("update") or {})
+                return
+
         if session_id and session_id in self._session_states:
             st = self._session_states[session_id]
         elif not self.active_session_id or session_id == self.active_session_id:
@@ -1723,6 +1881,16 @@ class ACPClient:
 
             self._purge_orphan_session_artifacts(sid)
 
+            # Clean up any unpromoted /btw forks spawned from this deleted parent session
+            parent_btws = self._btw_history.pop(sid, [])
+            for btw in parent_btws:
+                if not btw.promoted:
+                    self._btw_by_fork.pop(btw.fork_session_id, None)
+                    task = self._btw_tasks.pop(btw.btw_id, None)
+                    if task and not task.done():
+                        task.cancel()
+                    asyncio.create_task(self._purge_btw_fork(btw.fork_session_id))
+
             res_list = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
             raw_sessions = res_list.get("sessions") or []
 
@@ -2151,6 +2319,197 @@ class ACPClient:
         except Exception:
             logger.exception("Failed sending session/cancel")
 
+    # ------------------------------------------------------------------
+    # Side Questions (/btw) via native ACP session/fork
+    # ------------------------------------------------------------------
+
+    def _find_btw(self, btw_id: str) -> BtwItem | None:
+        target = (btw_id or "").strip()
+        if not target:
+            return None
+        for items in self._btw_history.values():
+            for item in items:
+                if item.btw_id == target:
+                    return item
+        return None
+
+    async def _close_fork_quietly(self, fork_sid: str) -> None:
+        if not self.connected or not fork_sid:
+            return
+        try:
+            await self._request("session/close", {"sessionId": fork_sid}, timeout=5.0)
+        except Exception as exc:
+            logger.debug("session/close for /btw fork %s ignored: %s", fork_sid, exc)
+
+    async def _purge_btw_fork(self, fork_sid: str) -> None:
+        """Best-effort background cleanup for evicted/discarded unpromoted /btw forks."""
+        sid = (fork_sid or "").strip()
+        if not _SESSION_ID_RE.match(sid):
+            return
+        await self._close_fork_quietly(sid)
+        if sid in self._session_meta:
+            self._session_meta[sid]["deleted"] = True
+            self._session_meta[sid]["btwHidden"] = True
+            self._save_session_meta()
+        cmd = [*self._default_clean_command(), sid]
+        proc_env = os.environ.copy()
+        if self.env:
+            proc_env.update(self.env)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=proc_env,
+            )
+            await asyncio.wait_for(proc.communicate(), timeout=20.0)
+        except Exception as exc:
+            logger.debug("Cleanup of /btw fork %s ignored: %s", sid, exc)
+        self._purge_orphan_session_artifacts(sid)
+
+    async def start_btw(self, question: str) -> dict[str, Any]:
+        """Run a read-only `/btw` side question in a parallel fork of the active conversation."""
+        clean_q = (question or "").strip()
+        if not clean_q:
+            raise ValueError("Please include a question after /btw (e.g. /btw where is X defined?)")
+
+        await self.ensure_connected()
+        if not self.active_session_id:
+            await self.new_session()
+        parent_sid = self.active_session_id
+        assert parent_sid is not None
+
+        existing_items = self._btw_history.setdefault(parent_sid, [])
+        if any(b.status == "running" for b in existing_items):
+            raise RuntimeError("A /btw side question is already running. Stop it or wait for it to finish.")
+
+        try:
+            fork_res = await self._request(
+                "session/fork",
+                {"sessionId": parent_sid, "cwd": self.cwd, "mcpServers": []},
+                timeout=15.0,
+            )
+        except Exception as exc:
+            msg = str(exc)
+            if "not supported" in msg.lower() or "method not found" in msg.lower() or "-32601" in msg:
+                raise RuntimeError("Your agy CLI version does not support /btw (requires agy 1.5.23+).") from exc
+            raise RuntimeError(f"Could not fork conversation for /btw: {msg}") from exc
+
+        fork_sid = str(fork_res.get("sessionId") or "").strip()
+        if not fork_sid:
+            raise RuntimeError("ACP session/fork did not return a sessionId")
+
+        # Keep ephemeral /btw forks hidden from the Conversations sidebar unless promoted
+        meta = self._session_meta.setdefault(fork_sid, {})
+        meta["btwHidden"] = True
+        self._save_session_meta()
+
+        item = BtwItem(
+            btw_id=str(uuid.uuid4()),
+            parent_session_id=parent_sid,
+            fork_session_id=fork_sid,
+            question=clean_q,
+        )
+        self._btw_by_fork[fork_sid] = item
+        existing_items.append(item)
+
+        # Bound per-session /btw history and clean up oldest unpromoted forks
+        while len(existing_items) > MAX_BTW_PER_SESSION:
+            evicted = existing_items.pop(0)
+            if not evicted.promoted:
+                self._btw_by_fork.pop(evicted.fork_session_id, None)
+                asyncio.create_task(self._purge_btw_fork(evicted.fork_session_id))
+
+        async def _run_btw() -> None:
+            try:
+                res = await self._request(
+                    "session/prompt",
+                    {
+                        "sessionId": fork_sid,
+                        "prompt": [{"type": "text", "text": _BTW_PROMPT_PREFIX + clean_q}],
+                    },
+                    timeout=None,
+                )
+                stop_reason = str(res.get("stopReason") or "end_turn")
+                if item.status == "running":
+                    item.status = "cancelled" if stop_reason == "cancelled" else "done"
+            except asyncio.CancelledError:
+                if item.status == "running":
+                    item.status = "cancelled"
+            except Exception as exc:
+                logger.warning("/btw %s failed: %s", item.btw_id[:8], exc)
+                item.status = "error"
+                item.error = str(exc)
+            finally:
+                self._btw_tasks.pop(item.btw_id, None)
+                await self._close_fork_quietly(fork_sid)
+                if item.parent_session_id == self.active_session_id:
+                    await self._broadcast(
+                        {
+                            "type": "btw_end",
+                            "parentSessionId": item.parent_session_id,
+                            "item": item.to_dict(),
+                        }
+                    )
+
+        task = asyncio.create_task(_run_btw(), name=f"acp-btw-{item.btw_id[:8]}")
+        self._btw_tasks[item.btw_id] = task
+
+        if parent_sid == self.active_session_id:
+            await self._broadcast(
+                {
+                    "type": "btw_start",
+                    "parentSessionId": parent_sid,
+                    "item": item.to_dict(),
+                }
+            )
+        return item.to_dict()
+
+    async def cancel_btw(self, btw_id: str | None = None) -> bool:
+        """Cancel a running `/btw` side question without affecting the main conversation."""
+        target: BtwItem | None = None
+        if btw_id:
+            target = self._find_btw(btw_id)
+        elif self.active_session_id:
+            for b in reversed(self._btw_history.get(self.active_session_id, [])):
+                if b.status == "running":
+                    target = b
+                    break
+        if target is None or target.status != "running":
+            return False
+
+        target.status = "cancelled"
+        if self.connected and target.fork_session_id:
+            try:
+                await self._notify("session/cancel", {"sessionId": target.fork_session_id})
+            except Exception as exc:
+                logger.debug("session/cancel for /btw fork ignored: %s", exc)
+        return True
+
+    async def promote_btw(self, btw_id: str) -> dict[str, Any]:
+        """Promote a completed `/btw` fork into a regular conversation and switch to it."""
+        item = self._find_btw(btw_id)
+        if item is None:
+            raise ValueError("Side question not found")
+        if item.status == "running":
+            raise RuntimeError("Wait for /btw to finish (or stop it) before continuing as a chat.")
+
+        fork_sid = item.fork_session_id
+        title = item.question.splitlines()[0].strip()[:64] or "Side Question"
+        item.promoted = True
+        self._btw_by_fork.pop(fork_sid, None)
+
+        meta = self._session_meta.setdefault(fork_sid, {})
+        meta.pop("btwHidden", None)
+        meta.pop("deleted", None)
+        if not meta.get("title"):
+            meta["title"] = title
+        self._save_session_meta()
+
+        snap = await self.load_session(fork_sid, title=meta.get("title") or title)
+        sessions = await self.list_sessions()
+        return {"sessionId": fork_sid, "snapshot": snap, "sessions": sessions}
+
     def _window_timeline(
         self,
         end_index: int | None = None,
@@ -2214,6 +2573,10 @@ class ACPClient:
             "timelineTotal": len(self.timeline),
             "queuedPrompts": self._serialize_queue(self._active_state()),
             "backgroundActivities": list(self._active_state().background_activities.values()),
+            "btwItems": [
+                b.to_dict()
+                for b in self._btw_history.get(self.active_session_id or "", [])
+            ],
             "pendingPermissions": [
                 p.to_dict()
                 for p in self._pending_permissions.values()
