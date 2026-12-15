@@ -655,12 +655,12 @@
         break;
       case "thought_chunk":
         appendTimelineText("thought", msg.text || "");
-        renderTimeline();
+        updateStreamingText("thought");
         scrollToBottom();
         break;
       case "assistant_chunk":
         appendTimelineText("assistant", msg.text || "", msg.timestamp, msg.messageId);
-        renderTimeline();
+        updateStreamingText("assistant");
         scrollToBottom();
         break;
       case "user_chunk":
@@ -996,6 +996,61 @@
       }
     }
     state.timeline.push(tc);
+  }
+
+  function populateAssistantBubble(div, item) {
+    div.innerHTML = renderMarkdown(item.text || "");
+    wireCopyButtons(div);
+    const timeEl = createMessageTimeEl(item.timestamp);
+    if (item.messageId && state.sessionId) {
+      const foot = document.createElement("div");
+      foot.className = "msg-assistant-footer";
+      const fBtn = document.createElement("button");
+      fBtn.type = "button";
+      fBtn.className = "msg-fork-btn";
+      fBtn.textContent = "⑂ Fork";
+      fBtn.title = "Fork conversation from this message";
+      fBtn.disabled = Boolean(state.isRunning || state.loadingSessionId);
+      fBtn.addEventListener("click", () => {
+        if (state.isRunning || state.loadingSessionId) return;
+        setSessionLoading(state.sessionId, "Forking conversation…");
+        sendWS({ type: "fork_session", sessionId: state.sessionId, messageId: item.messageId });
+      });
+      foot.appendChild(fBtn);
+      if (timeEl) foot.appendChild(timeEl);
+      div.appendChild(foot);
+    } else if (timeEl) {
+      div.appendChild(timeEl);
+    }
+  }
+
+  // Streaming fast path: while a reply or reasoning stream grows, redraw only the last
+  // bubble instead of rebuilding every message in the timeline on each chunk.
+  function updateStreamingText(role) {
+    const idx = state.timeline.length - 1;
+    const item = state.timeline[idx];
+    const lastEl = els.timeline.lastElementChild;
+    const expectedClass = role === "assistant" ? "msg-assistant" : "thought-card";
+    if (
+      !item ||
+      item.type !== role ||
+      !lastEl ||
+      !lastEl.classList.contains(expectedClass) ||
+      lastEl.dataset.idx !== String(idx)
+    ) {
+      renderTimeline();
+      return;
+    }
+    if (role === "assistant") {
+      populateAssistantBubble(lastEl, item);
+      return;
+    }
+    const body = lastEl.querySelector(".thought-body");
+    if (!body) {
+      renderTimeline();
+      return;
+    }
+    body.textContent = item.text || "";
   }
 
   function upsertPlan(entries) {
@@ -1564,6 +1619,7 @@
         const key = "thought-" + idx;
         const details = document.createElement("details");
         details.className = "thought-card";
+        details.dataset.idx = String(idx);
         details.setAttribute("data-key", key);
         if (openKeys.has(key)) details.open = true;
 
@@ -1578,29 +1634,8 @@
       } else if (item.type === "assistant") {
         const div = document.createElement("div");
         div.className = "msg-assistant";
-        div.innerHTML = renderMarkdown(item.text || "");
-        wireCopyButtons(div);
-        const timeEl = createMessageTimeEl(item.timestamp);
-        if (item.messageId && state.sessionId) {
-          const foot = document.createElement("div");
-          foot.className = "msg-assistant-footer";
-          const fBtn = document.createElement("button");
-          fBtn.type = "button";
-          fBtn.className = "msg-fork-btn";
-          fBtn.textContent = "⑂ Fork";
-          fBtn.title = "Fork conversation from this message";
-          fBtn.disabled = Boolean(state.isRunning || state.loadingSessionId);
-          fBtn.addEventListener("click", () => {
-            if (state.isRunning || state.loadingSessionId) return;
-            setSessionLoading(state.sessionId, "Forking conversation…");
-            sendWS({ type: "fork_session", sessionId: state.sessionId, messageId: item.messageId });
-          });
-          foot.appendChild(fBtn);
-          if (timeEl) foot.appendChild(timeEl);
-          div.appendChild(foot);
-        } else if (timeEl) {
-          div.appendChild(timeEl);
-        }
+        div.dataset.idx = String(idx);
+        populateAssistantBubble(div, item);
         frag.appendChild(div);
       } else if (item.type === "plan") {
         frag.appendChild(renderPlanCard(item));
