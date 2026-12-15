@@ -30,6 +30,7 @@ class TestAddonPackaging(unittest.TestCase):
         self.assertTrue(cfg["hassio_api"])
         self.assertEqual(set(cfg["options"].keys()), set(cfg["schema"].keys()))
         self.assertEqual(cfg["options"].get("allowed_non_admin_users"), [])
+        self.assertEqual(cfg["options"].get("allowed_apps"), [])
 
         trans = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(trans["configuration"].keys()), set(cfg["options"].keys()))

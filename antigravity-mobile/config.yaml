@@ -35,6 +35,7 @@ options:
   enable_ha_mcp: true
   enable_terminal_tab: true
   allowed_non_admin_users: []
+  allowed_apps: []
   gemini_api_key: ""
 schema:
   agy_auto_update: bool
@@ -46,5 +47,7 @@ schema:
   enable_ha_mcp: bool
   enable_terminal_tab: bool
   allowed_non_admin_users:
+    - str
+  allowed_apps:
     - str
   gemini_api_key: "password?"
