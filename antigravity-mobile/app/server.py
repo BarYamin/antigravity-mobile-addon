@@ -974,6 +974,31 @@ async def _dispatch_ws_command(
             else:
                 sessions = await client.rename_session(sid, title=new_title)
             await send_json({"type": "session_renamed", "sessionId": sid, "title": new_title.strip(), "sessions": sessions})
+        elif cmd == "fork_session":
+            raw_sid = str(data.get("sessionId") or "").strip() or None
+            message_id = str(data.get("messageId") or "").strip() or None
+            title = str(data.get("title") or "").strip() or None
+            if per_user:
+                res = await client.fork_session(
+                    session_id=raw_sid or cur_sid,
+                    message_id=message_id,
+                    title=title,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+                if set_user_sid is not None:
+                    set_user_sid(res["sessionId"])
+                snap = res["snapshot"]
+                snap["login"] = login_mgr.snapshot()
+                snap["isAdmin"] = is_admin
+                await send_json({"type": "state_sync", "state": snap})
+            else:
+                res = await client.fork_session(
+                    session_id=raw_sid,
+                    message_id=message_id,
+                    title=title,
+                )
+            await send_json({"type": "session_forked", "sessionId": res["sessionId"], "sessions": res["sessions"]})
         elif cmd == "load_older_history":
             before_offset = int(data.get("beforeOffset") or 0)
             if per_user:
@@ -1048,6 +1073,7 @@ async def _dispatch_ws_command(
                 res = await client.send_prompt(
                     text=str(data.get("text") or ""),
                     images=data.get("images") or [],
+                    attachments=data.get("attachments") or [],
                     session_id=target_sid,
                     user_id=uid_scope,
                     is_admin=is_admin,
@@ -1058,6 +1084,7 @@ async def _dispatch_ws_command(
                 res = await client.send_prompt(
                     text=str(data.get("text") or ""),
                     images=data.get("images") or [],
+                    attachments=data.get("attachments") or [],
                 )
             if res.get("queued"):
                 await send_json({"type": "prompt_queued", "id": res.get("id")})

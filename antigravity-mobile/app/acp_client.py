@@ -215,6 +215,164 @@ INITIAL_SYNC_MAX_BYTES = 900_000
 HISTORY_PAGE_MAX_ITEMS = 60
 HISTORY_PAGE_MAX_BYTES = 500_000
 MAX_BTW_PER_SESSION = 5
+MAX_PROMPT_ATTACHMENTS = 4
+MAX_ATTACHMENT_BASE64_CHARS = 14_000_000  # ~10 MiB binary payload
+MAX_TEXT_ATTACHMENT_CHARS = 512_000
+
+_SAFE_ATT_NAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_TEXT_ATTACHMENT_MIMES = frozenset(
+    {
+        "application/json",
+        "application/xml",
+        "application/yaml",
+        "application/x-yaml",
+        "application/javascript",
+        "application/x-sh",
+        "application/toml",
+    }
+)
+_TEXT_ATTACHMENT_EXTS = frozenset(
+    {
+        ".txt", ".md", ".yaml", ".yml", ".json", ".csv", ".log",
+        ".py", ".js", ".ts", ".css", ".html", ".xml", ".toml",
+        ".ini", ".conf", ".cfg", ".sh", ".env",
+    }
+)
+
+
+def _sanitize_attachment_name(raw_name: Any, default: str = "attachment") -> str:
+    leaf = Path(str(raw_name or "")).name.strip()
+    cleaned = _SAFE_ATT_NAME_RE.sub("_", leaf).strip("._")
+    if not cleaned:
+        return default
+    return cleaned[:120]
+
+
+def _normalize_prompt_attachments(
+    images: list[dict[str, Any]] | None = None,
+    attachments: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """Normalize legacy `images` and general `attachments` (images, PDFs, audio, text files)."""
+    raw_items: list[dict[str, Any]] = []
+    for item in attachments or []:
+        if isinstance(item, dict):
+            raw_items.append(item)
+    for item in images or []:
+        if isinstance(item, dict):
+            raw_items.append(item)
+
+    normalized: list[dict[str, Any]] = []
+    for raw in raw_items:
+        if len(normalized) >= MAX_PROMPT_ATTACHMENTS:
+            break
+        name = _sanitize_attachment_name(raw.get("name"), default="attachment")
+        mime = str(raw.get("mimeType") or "").strip().lower()
+        text_val = raw.get("text")
+        data_val = raw.get("data")
+        ext = Path(name).suffix.lower()
+
+        # Text-based attachment (plain text, YAML, JSON, logs, code, CSV, Markdown)
+        if isinstance(text_val, str) and text_val:
+            if len(text_val) > MAX_TEXT_ATTACHMENT_CHARS:
+                raise ValueError(f"Attachment '{name}' exceeds maximum text size (512 KB)")
+            resolved_mime = mime or "text/plain"
+            normalized.append(
+                {
+                    "kind": "text",
+                    "name": name,
+                    "mimeType": resolved_mime,
+                    "text": text_val,
+                }
+            )
+            continue
+
+        if not isinstance(data_val, str) or not data_val.strip():
+            continue
+        b64 = data_val.strip()
+        if len(b64) > MAX_ATTACHMENT_BASE64_CHARS:
+            raise ValueError(f"Attachment '{name}' exceeds maximum file size (10 MB)")
+
+        if not mime:
+            if ext == ".pdf":
+                mime = "application/pdf"
+            elif ext in _TEXT_ATTACHMENT_EXTS:
+                mime = "text/plain"
+            elif ext in (".mp3", ".wav", ".m4a", ".ogg", ".webm", ".flac", ".aac"):
+                mime = "audio/mpeg"
+            else:
+                mime = "image/jpeg"
+
+        if mime.startswith("image/"):
+            normalized.append({"kind": "image", "name": name, "mimeType": mime, "data": b64})
+        elif mime.startswith("audio/"):
+            normalized.append({"kind": "audio", "name": name, "mimeType": mime, "data": b64})
+        elif mime == "application/pdf":
+            normalized.append({"kind": "pdf", "name": name, "mimeType": "application/pdf", "data": b64})
+        elif mime.startswith("text/") or mime in _TEXT_ATTACHMENT_MIMES or ext in _TEXT_ATTACHMENT_EXTS:
+            import base64
+
+            try:
+                decoded = base64.b64decode(b64).decode("utf-8", errors="replace")
+            except Exception as exc:
+                raise ValueError(f"Could not decode text attachment '{name}'") from exc
+            if len(decoded) > MAX_TEXT_ATTACHMENT_CHARS:
+                raise ValueError(f"Attachment '{name}' exceeds maximum text size (512 KB)")
+            normalized.append({"kind": "text", "name": name, "mimeType": mime, "text": decoded})
+        else:
+            raise ValueError(f"Unsupported attachment type '{mime}' for '{name}'")
+    return normalized
+
+
+def _attachment_to_acp_block(att: dict[str, Any]) -> dict[str, Any] | None:
+    kind = att.get("kind")
+    mime = str(att.get("mimeType") or "").strip()
+    name = _sanitize_attachment_name(att.get("name"), default="attachment")
+    if kind == "image" and att.get("data"):
+        return {"type": "image", "mimeType": mime or "image/jpeg", "data": att["data"]}
+    if kind == "audio" and att.get("data"):
+        return {"type": "audio", "mimeType": mime or "audio/mpeg", "data": att["data"]}
+    if kind == "pdf" and att.get("data"):
+        return {
+            "type": "resource",
+            "resource": {
+                "uri": f"file:///attachment/{name}",
+                "mimeType": "application/pdf",
+                "blob": att["data"],
+            },
+        }
+    if kind == "text" and isinstance(att.get("text"), str):
+        return {
+            "type": "resource",
+            "resource": {
+                "uri": f"file:///attachment/{name}",
+                "mimeType": mime or "text/plain",
+                "text": att["text"],
+            },
+        }
+    return None
+
+
+def _extract_safe_tier(res: dict[str, Any] | None) -> dict[str, str] | None:
+    if not isinstance(res, dict):
+        return None
+    meta = res.get("_meta")
+    if not isinstance(meta, dict):
+        return None
+    ag = meta.get("antigravity")
+    if not isinstance(ag, dict):
+        return None
+    tier = ag.get("tier")
+    if not isinstance(tier, dict):
+        return None
+    name = str(tier.get("name") or "").strip()
+    tier_id = str(tier.get("id") or "").strip()
+    if not name and not tier_id:
+        return None
+    out: dict[str, str] = {"name": name or tier_id, "id": tier_id}
+    uri = str(tier.get("upgradeUri") or "").strip()
+    if uri.startswith("https://"):
+        out["upgradeUri"] = uri
+    return out
 
 _BTW_PROMPT_PREFIX = (
     "[Side question (/btw) — stay read-only: answer concisely using this conversation and "
@@ -398,6 +556,7 @@ class ACPClient:
         self.agent_info: dict[str, Any] = {}
         self.agent_capabilities: dict[str, Any] = {}
         self.auth_methods: list[dict[str, Any]] = []
+        self.account_tier: dict[str, str] | None = None
         self.active_session_id: str | None = None
         self.session_title: str = ""
         self.modes: dict[str, Any] = {}
@@ -534,6 +693,7 @@ class ACPClient:
                 "id": q["id"],
                 "text": q.get("text") or "",
                 "imageCount": len(q.get("images") or []),
+                "attachmentCount": len(q.get("attachments") or q.get("images") or []),
             }
             for q in st.queued_prompts
         ]
@@ -1086,6 +1246,9 @@ class ACPClient:
             if len(raw_text) > 12_000:
                 raw_text = _truncate_str(raw_text, 12_000)
 
+            if self.account_tier and "tier" not in parsed:
+                parsed["tier"] = dict(self.account_tier)
+
             return {"command": "usage", "data": parsed, "text": raw_text}
 
     async def run_cli_info(
@@ -1172,6 +1335,8 @@ class ACPClient:
                 ctx = _context_usage_dict(ctx_raw)
                 if ctx:
                     data = {"source": "cli", "groups": [], "session": ctx}
+            if isinstance(data, dict) and self.account_tier and "tier" not in data:
+                data["tier"] = dict(self.account_tier)
 
         if len(stdout_text) > 12_000:
             stdout_text = _truncate_str(stdout_text, 12_000)
@@ -1353,7 +1518,10 @@ class ACPClient:
     async def restart(self) -> dict[str, Any]:
         await self._cleanup_process()
         self.active_session_id = None
+        self.account_tier = None
         self._session_states.clear()
+        self._btw_history.clear()
+        self._btw_by_fork.clear()
         self._default_state = SessionState(session_id="")
         self._pending_permissions.clear()
         return await self.start()
@@ -1807,16 +1975,26 @@ class ACPClient:
         if kind == "agent_message_chunk":
             content = update.get("content") or {}
             text = content.get("text", "") if content.get("type") == "text" else ""
+            msg_id = str(update.get("messageId") or update.get("message_id") or "").strip() or None
             if text:
                 if session_id and session_id in self._internal_usage_buffers:
                     self._internal_usage_buffers[session_id].append(text)
                     return
                 ts = None if self._loading_session_id == session_id else _utc_now_iso()
-                item_ts = self._append_text_item("assistant", text, state=st, timestamp=ts)
+                item_ts, item_msg_id = self._append_text_item(
+                    "assistant",
+                    text,
+                    state=st,
+                    timestamp=ts,
+                    message_id=msg_id,
+                    return_meta=True,
+                )
                 if should_emit:
-                    payload = {"type": "assistant_chunk", "text": text}
+                    payload: dict[str, Any] = {"type": "assistant_chunk", "text": text}
                     if item_ts:
                         payload["timestamp"] = item_ts
+                    if item_msg_id:
+                        payload["messageId"] = item_msg_id
                     await self._emit_session_event(session_id, payload)
             return
 
@@ -1878,21 +2056,34 @@ class ACPClient:
         text: str,
         state: SessionState | None = None,
         timestamp: str | None = None,
-    ) -> str | None:
+        message_id: str | None = None,
+        return_meta: bool = False,
+    ) -> Any:
         st = state or self._active_state()
         if st.timeline and st.timeline[-1].get("type") == role:
-            combined = st.timeline[-1]["text"] + text
-            if len(combined) > MAX_TEXT_ITEM_CHARS:
-                combined = _truncate_str(combined, MAX_TEXT_ITEM_CHARS)
-            st.timeline[-1]["text"] = combined
-            if timestamp and role in ("user", "assistant") and not st.timeline[-1].get("timestamp"):
-                st.timeline[-1]["timestamp"] = timestamp
-            return st.timeline[-1].get("timestamp")
+            last = st.timeline[-1]
+            # If ACP attaches a distinct messageId, start a separate assistant bubble
+            if not (message_id and last.get("messageId") and last.get("messageId") != message_id):
+                combined = last["text"] + text
+                if len(combined) > MAX_TEXT_ITEM_CHARS:
+                    combined = _truncate_str(combined, MAX_TEXT_ITEM_CHARS)
+                last["text"] = combined
+                if timestamp and role in ("user", "assistant") and not last.get("timestamp"):
+                    last["timestamp"] = timestamp
+                if message_id and role == "assistant" and not last.get("messageId"):
+                    last["messageId"] = message_id
+                if return_meta:
+                    return last.get("timestamp"), last.get("messageId")
+                return last.get("timestamp")
         item: dict[str, Any] = {"type": role, "text": _truncate_str(text, MAX_TEXT_ITEM_CHARS)}
         if timestamp and role in ("user", "assistant"):
             item["timestamp"] = timestamp
+        if message_id and role == "assistant":
+            item["messageId"] = message_id
         st.timeline.append(item)
         self._trim_timeline(st)
+        if return_meta:
+            return item.get("timestamp"), item.get("messageId")
         return item.get("timestamp")
 
     def _extract_steps_update(
@@ -2429,6 +2620,80 @@ class ACPClient:
                 self.config_options = res["configOptions"]
             if st is not None:
                 st.config_options = res["configOptions"]
+        tier = _extract_safe_tier(res)
+        if tier:
+            self.account_tier = tier
+
+    async def fork_session(
+        self,
+        session_id: str | None = None,
+        *,
+        message_id: str | None = None,
+        title: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
+        """Fork an existing conversation (optionally after a specific assistant `messageId`)."""
+        await self.ensure_connected()
+        target_sid = session_id if user_id is not None else (session_id or self.active_session_id)
+        if not target_sid:
+            raise ValueError("No conversation selected to fork")
+        self.require_session_access(target_sid, user_id=user_id, is_admin=is_admin)
+
+        params: dict[str, Any] = {
+            "sessionId": target_sid,
+            "cwd": self.cwd,
+            "mcpServers": [],
+        }
+        clean_mid = (message_id or "").strip()
+        if clean_mid:
+            params["_meta"] = {"jetbrains": {"air": {"fork": {"messageId": clean_mid}}}}
+
+        try:
+            fork_res = await self._request("session/fork", params, timeout=20.0)
+        except Exception as exc:
+            msg = str(exc)
+            if "not supported" in msg.lower() or "method not found" in msg.lower() or "-32601" in msg:
+                raise RuntimeError("Your agy CLI version does not support conversation forking (requires agy 1.5.23+).") from exc
+            raise RuntimeError(f"Could not fork conversation: {msg}") from exc
+
+        fork_sid = str(fork_res.get("sessionId") or "").strip()
+        if not fork_sid:
+            raise RuntimeError("ACP session/fork did not return a sessionId")
+
+        tier = _extract_safe_tier(fork_res)
+        if tier:
+            self.account_tier = tier
+
+        parent_st = self._session_states.get(target_sid)
+        parent_title = (
+            (self._custom_title(target_sid) or (parent_st.title if parent_st else "") or self.session_title or "Conversation")
+            .strip()
+        )
+        fork_title = (title or "").strip() or (
+            parent_title if parent_title.endswith("(fork)") else f"{parent_title[:56]} (fork)"
+        )
+
+        meta = self._session_meta.setdefault(fork_sid, {})
+        meta.pop("btwHidden", None)
+        meta.pop("deleted", None)
+        meta["title"] = fork_title
+        owner_uid = self.session_owner(target_sid) or (user_id.strip() if user_id is not None else "")
+        if owner_uid:
+            meta["ownerUserId"] = owner_uid
+        self._save_session_meta()
+
+        snap = await self.load_session(
+            fork_sid,
+            title=fork_title,
+            user_id=user_id,
+            is_admin=is_admin,
+        )
+        res_list = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
+        raw_sessions = res_list.get("sessions") or []
+        await self._broadcast_sessions_list(raw_sessions, target_user_id=user_id)
+        sessions = self._enrich_sessions(raw_sessions, user_id=user_id, is_admin=is_admin)
+        return {"sessionId": fork_sid, "snapshot": snap, "sessions": sessions}
 
     def _sync_mode_config_option(
         self,
@@ -2581,6 +2846,7 @@ class ACPClient:
         text: str,
         images: list[dict[str, str]] | None = None,
         *,
+        attachments: list[dict[str, Any]] | None = None,
         session_id: str | None = None,
         user_id: str | None = None,
         is_admin: bool = True,
@@ -2603,8 +2869,8 @@ class ACPClient:
 
         if not sid:
             raise RuntimeError("No active session")
-        clean_images = [img for img in (images or []) if img.get("data")]
-        if not text and not clean_images:
+        clean_attachments = _normalize_prompt_attachments(images=images, attachments=attachments)
+        if not text and not clean_attachments:
             return {"queued": False, "sessionId": sid}
 
         st = self._session_states.setdefault(
@@ -2631,7 +2897,8 @@ class ACPClient:
             entry = {
                 "id": str(uuid.uuid4()),
                 "text": text,
-                "images": clean_images,
+                "images": [a for a in clean_attachments if a.get("kind") == "image"],
+                "attachments": clean_attachments,
             }
             st.queued_prompts.append(entry)
             serialized = self._serialize_queue(st)
@@ -2641,7 +2908,7 @@ class ACPClient:
             )
             return {"queued": True, "id": entry["id"], "queuedPrompts": serialized, "sessionId": sid}
 
-        await self._start_turn_for_session(sid, text, clean_images)
+        await self._start_turn_for_session(sid, text, clean_attachments)
         return {"queued": False, "sessionId": sid}
 
     async def remove_queued_prompt(
@@ -2674,16 +2941,16 @@ class ACPClient:
         self,
         sid: str,
         text: str,
-        images: list[dict[str, str]] | None = None,
+        attachments: list[dict[str, Any]] | None = None,
     ) -> None:
+        normalized = _normalize_prompt_attachments(attachments=attachments)
         blocks: list[dict[str, Any]] = []
         if text:
             blocks.append({"type": "text", "text": text})
-        for img in images or []:
-            data = img.get("data")
-            mime = img.get("mimeType") or "image/jpeg"
-            if data:
-                blocks.append({"type": "image", "mimeType": mime, "data": data})
+        for att in normalized:
+            blk = _attachment_to_acp_block(att)
+            if blk is not None:
+                blocks.append(blk)
         if not blocks:
             return
 
@@ -2703,10 +2970,21 @@ class ACPClient:
 
         # Record user turn immediately in timeline and notify clients
         user_item: dict[str, Any] = {"type": "user", "text": text, "timestamp": _utc_now_iso()}
-        if images:
-            user_item["images"] = [
-                {"mimeType": img.get("mimeType", "image/jpeg"), "name": img.get("name", "image")}
-                for img in images
+        if normalized:
+            img_meta = [
+                {"mimeType": att.get("mimeType", "image/jpeg"), "name": att.get("name", "image")}
+                for att in normalized
+                if att.get("kind") == "image"
+            ]
+            if img_meta:
+                user_item["images"] = img_meta
+            user_item["attachments"] = [
+                {
+                    "kind": att.get("kind", "file"),
+                    "mimeType": att.get("mimeType", ""),
+                    "name": att.get("name", "attachment"),
+                }
+                for att in normalized
             ]
         st.timeline.append(user_item)
         self._trim_timeline(st)
@@ -2736,7 +3014,7 @@ class ACPClient:
                     await self._start_turn_for_session(
                         sid,
                         str(next_q.get("text") or ""),
-                        next_q.get("images") or [],
+                        next_q.get("attachments") or next_q.get("images") or [],
                     )
                     return
 
@@ -3147,6 +3425,7 @@ class ACPClient:
             return {
                 "connected": self.connected,
                 "agentInfo": self.agent_info,
+                "accountTier": copy.deepcopy(self.account_tier) if self.account_tier else None,
                 "workingDir": self.cwd,
                 "sessionId": target_sid,
                 "title": st.title if target_sid else "New Chat",
@@ -3183,6 +3462,7 @@ class ACPClient:
         return {
             "connected": self.connected,
             "agentInfo": self.agent_info,
+            "accountTier": dict(self.account_tier) if self.account_tier else None,
             "workingDir": self.cwd,
             "sessionId": target_sid,
             "title": st.title if session_id else self.session_title,

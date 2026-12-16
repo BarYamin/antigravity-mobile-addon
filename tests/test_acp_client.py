@@ -1992,6 +1992,219 @@ for raw in sys.stdin:
             finally:
                 await client.stop()
 
+    async def test_pdf_text_audio_and_image_attachments_map_to_acp_blocks(self) -> None:
+        import base64
+
+        fake_att_server = r"""
+import json, sys
+
+captured = []
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "FakeAgy", "version": "1.5.32"}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-att", "modes": {"currentModeId": "default", "availableModes": []}}})
+    elif method == "session/prompt":
+        blocks = params.get("prompt") or []
+        captured.append(blocks)
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": params.get("sessionId"),
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "content": {"type": "text", "text": json.dumps(blocks)},
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+"""
+        client = ACPClient(cwd="/tmp", command=[sys.executable, "-u", "-c", fake_att_server])
+        try:
+            await client.start()
+            await client.new_session()
+
+            pdf_b64 = base64.b64encode(b"%PDF-1.4\n%fake\n").decode("ascii")
+            img_b64 = base64.b64encode(b"\x89PNG\r\n").decode("ascii")
+            aud_b64 = base64.b64encode(b"ID3fake").decode("ascii")
+
+            await client.send_prompt(
+                "Inspect these files",
+                attachments=[
+                    {"kind": "pdf", "name": "../../manual (v2).pdf", "mimeType": "application/pdf", "data": pdf_b64},
+                    {"kind": "text", "name": "automations.yaml", "mimeType": "text/yaml", "text": "alias: Test\n"},
+                    {"kind": "image", "name": "photo.png", "mimeType": "image/png", "data": img_b64},
+                    {"kind": "audio", "name": "memo.mp3", "mimeType": "audio/mpeg", "data": aud_b64},
+                ],
+            )
+            task = client._running_tasks.get("sess-att")
+            if task:
+                await asyncio.wait_for(task, timeout=3.0)
+
+            tl = client.snapshot()["timeline"]
+            self.assertEqual(tl[0]["type"], "user")
+            self.assertEqual(len(tl[0]["attachments"]), 4)
+            self.assertEqual(tl[0]["attachments"][0]["kind"], "pdf")
+            self.assertNotIn("..", tl[0]["attachments"][0]["name"])
+
+            echoed_blocks = json.loads(tl[1]["text"])
+            self.assertEqual(echoed_blocks[0], {"type": "text", "text": "Inspect these files"})
+            self.assertEqual(echoed_blocks[1]["type"], "resource")
+            self.assertEqual(echoed_blocks[1]["resource"]["mimeType"], "application/pdf")
+            self.assertEqual(echoed_blocks[1]["resource"]["blob"], pdf_b64)
+            self.assertNotIn("..", echoed_blocks[1]["resource"]["uri"])
+            self.assertEqual(echoed_blocks[2]["type"], "resource")
+            self.assertEqual(echoed_blocks[2]["resource"]["text"], "alias: Test\n")
+            self.assertEqual(echoed_blocks[3], {"type": "image", "mimeType": "image/png", "data": img_b64})
+            self.assertEqual(echoed_blocks[4], {"type": "audio", "mimeType": "audio/mpeg", "data": aud_b64})
+
+            # Unsupported binary MIME rejected cleanly
+            with self.assertRaises(ValueError):
+                await client.send_prompt(
+                    "Bad file",
+                    attachments=[{"name": "app.exe", "mimeType": "application/x-msdownload", "data": img_b64}],
+                )
+        finally:
+            await client.stop()
+
+    async def test_fork_session_with_message_id_tier_and_restart_cleanup(self) -> None:
+        import tempfile
+
+        fake_fork_server = r"""
+import json, sys
+
+fork_meta_seen = []
+
+def send(obj):
+    sys.stdout.write(json.dumps(obj) + "\n")
+    sys.stdout.flush()
+
+tier_meta = {
+    "antigravity": {
+        "tier": {
+            "name": "Google AI Pro",
+            "id": "g1-pro-tier",
+            "upgradeUri": "https://antigravity.google/upgrade",
+        }
+    }
+}
+
+for raw in sys.stdin:
+    raw = raw.strip()
+    if not raw:
+        continue
+    msg = json.loads(raw)
+    mid = msg.get("id")
+    method = msg.get("method")
+    params = msg.get("params") or {}
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": 1, "agentInfo": {"name": "FakeAgy", "version": "1.5.32"}}})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": "sess-orig", "modes": {"currentModeId": "default", "availableModes": []}, "_meta": tier_meta}})
+    elif method == "session/prompt":
+        sid = params.get("sessionId")
+        send({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": sid,
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "step-msg-42",
+                    "content": {"type": "text", "text": "Reply 42"},
+                },
+            },
+        })
+        send({"jsonrpc": "2.0", "id": mid, "result": {"stopReason": "end_turn"}})
+    elif method == "session/fork":
+        fork_meta_seen.append(params.get("_meta"))
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessionId": "sess-fork-42",
+                "modes": {"currentModeId": "default", "availableModes": []},
+                "_meta": tier_meta,
+            },
+        })
+    elif method == "session/load":
+        sid = params.get("sessionId")
+        send({"jsonrpc": "2.0", "id": mid, "result": {"sessionId": sid, "modes": {"currentModeId": "default", "availableModes": []}, "_meta": tier_meta}})
+    elif method == "session/list":
+        send({
+            "jsonrpc": "2.0",
+            "id": mid,
+            "result": {
+                "sessions": [
+                    {"sessionId": "sess-orig", "title": "Original"},
+                    {"sessionId": "sess-fork-42", "title": json.dumps(fork_meta_seen)},
+                ]
+            },
+        })
+"""
+        events: list[dict] = []
+
+        async def on_event(ev: dict) -> None:
+            events.append(ev)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            client = ACPClient(
+                cwd="/tmp",
+                command=[sys.executable, "-u", "-c", fake_fork_server],
+                meta_path=Path(tmp) / "session_meta.json",
+            )
+            client.subscribe(on_event)
+            try:
+                await client.start()
+                snap = await client.new_session(user_id="u-alice", is_admin=False)
+                self.assertEqual(snap["accountTier"]["name"], "Google AI Pro")
+                self.assertEqual(snap["accountTier"]["upgradeUri"], "https://antigravity.google/upgrade")
+
+                await client.send_prompt("First question", session_id="sess-orig", user_id="u-alice", is_admin=False)
+                task = client._running_tasks.get("sess-orig")
+                if task:
+                    await asyncio.wait_for(task, timeout=3.0)
+
+                tl = client.snapshot(session_id="sess-orig", user_id="u-alice", is_admin=False)["timeline"]
+                self.assertEqual(tl[1]["messageId"], "step-msg-42")
+                self.assertTrue(any(e.get("type") == "assistant_chunk" and e.get("messageId") == "step-msg-42" for e in events))
+
+                # Bob cannot fork Alice's session
+                with self.assertRaises(PermissionError):
+                    await client.fork_session("sess-orig", message_id="step-msg-42", user_id="u-bob", is_admin=False)
+
+                # Alice forks right after step-msg-42
+                forked = await client.fork_session("sess-orig", message_id="step-msg-42", user_id="u-alice", is_admin=False)
+                self.assertEqual(forked["sessionId"], "sess-fork-42")
+                self.assertEqual(client.session_owner("sess-fork-42"), "u-alice")
+                # Confirm exact nested _meta.jetbrains.air.fork.messageId was sent
+                res_list = await client._request("session/list", {"cwd": "/tmp"}, timeout=5.0)
+                raw_fork_entry = next(s for s in res_list["sessions"] if s["sessionId"] == "sess-fork-42")
+                self.assertEqual(
+                    json.loads(raw_fork_entry["title"]),
+                    [{"jetbrains": {"air": {"fork": {"messageId": "step-msg-42"}}}}],
+                )
+
+                # restart() clears accountTier and stale /btw history
+                await client.restart()
+                self.assertIsNone(client.account_tier)
+                self.assertEqual(client._btw_history, {})
+            finally:
+                await client.stop()
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")
