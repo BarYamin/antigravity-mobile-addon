@@ -61,6 +61,7 @@ When executing terminal commands (such as via `run_command`):
 - `ha-api reload <automations|scripts|scenes|helpers|all>` — Hot-reload without Core restart.
 - `ha-api logs [--tail N] [--level L]` — Filtered Core error log.
 - `ha-api cache [refresh|show]` — Check or force-refresh the local entity TSV cache.
+- `ha-api app <list|info|logs|start|stop|restart> [slug]` — Inspect or control Home Assistant apps explicitly enabled in **Settings → Connected apps** (default off).
 
 ### B. `ha` (Supervisor CLI)
 - `ha core check` — Full Core configuration check.

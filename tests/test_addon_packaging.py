@@ -25,9 +25,13 @@ class TestAddonPackaging(unittest.TestCase):
         self.assertEqual(cfg["slug"], "antigravity_mobile")
         self.assertTrue(cfg["ingress"])
         self.assertEqual(cfg["ingress_port"], 7681)
+        self.assertIs(cfg.get("panel_admin"), False)
         self.assertTrue(cfg["homeassistant_api"])
         self.assertTrue(cfg["hassio_api"])
         self.assertEqual(set(cfg["options"].keys()), set(cfg["schema"].keys()))
+        self.assertEqual(cfg["options"].get("allowed_non_admin_users"), [])
+        self.assertEqual(cfg["options"].get("allowed_apps"), [])
+        self.assertIs(cfg["options"].get("per_user_chats"), False)
 
         trans = yaml.safe_load((ADDON / "translations" / "en.yaml").read_text(encoding="utf-8"))
         self.assertEqual(set(trans["configuration"].keys()), set(cfg["options"].keys()))
@@ -226,6 +230,28 @@ class TestAddonPackaging(unittest.TestCase):
             self.assertNotIn(active_mime, mime_block)
         self.assertIn('credentials: "same-origin"', artifacts_js)
         self.assertIn("URL.revokeObjectURL", artifacts_js)
+
+    def test_markdown_nested_lists_preserve_numbering(self) -> None:
+        md_js_path = ADDON / "app/static/js/markdown.js"
+        script = (
+            "const fs = require('fs');"
+            "global.window = {};"
+            f"eval(fs.readFileSync({str(md_js_path)!r}, 'utf8'));"
+            "const r = global.window.AgMarkdown.renderMarkdown;"
+            "const nested = r('1. First\\n   - Sub A\\n   - Sub B\\n2. Second\\n   - Sub C\\n3. Third');"
+            "const resumed = r('1. First\\n\\nNote\\n\\n2. Second');"
+            "console.log(JSON.stringify({ nested, resumed }));"
+        )
+        import json
+
+        out = json.loads(subprocess.check_output(["node", "-e", script], text=True))
+        self.assertEqual(
+            out["nested"],
+            "<ol><li>First<ul><li>Sub A</li><li>Sub B</li></ul></li>"
+            "<li>Second<ul><li>Sub C</li></ul></li>"
+            "<li>Third</li></ol>",
+        )
+        self.assertIn('<ol start="2"><li>Second</li></ol>', out["resumed"])
 
     def test_js_syntax_with_node(self) -> None:
         js_files = sorted((ADDON / "app/static").rglob("*.js")) + [

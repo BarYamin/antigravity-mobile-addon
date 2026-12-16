@@ -69,6 +69,7 @@
     typingLabel: $("typing-label"),
     btnScrollBottom: $("btn-scroll-bottom"),
     slashPopover: $("slash-popover"),
+    btwCard: $("btw-card"),
     queuePreview: $("queue-preview"),
     attachmentsPreview: $("attachments-preview"),
     fileInput: $("file-input"),
@@ -96,6 +97,7 @@
     title: "New Chat",
     isRunning: false,
     modes: {},
+    isAdmin: true,
     allowTurbo: false,
     turboMode: false,
     configOptions: [],
@@ -158,6 +160,7 @@
 
   let voice = null;
   let artifacts = null;
+  let btwCtrl = null;
   let settingsCtrl = null;
 
   function setUiTheme(id) {
@@ -545,13 +548,12 @@
         }
         if (state.settings.page) renderSettings();
         if (msg.error) {
-          showBanner(msg.error, {
-            isError: true,
-            actions: [
-              { label: "Reconnect", onClick: () => sendWS({ type: "restart_acp" }) },
-              { label: "Terminal", onClick: openTerminalView },
-            ],
-          });
+          const actions = [];
+          if (state.isAdmin !== false) {
+            actions.push({ label: "Reconnect", onClick: () => sendWS({ type: "restart_acp" }) });
+            actions.push({ label: "Terminal", onClick: openTerminalView });
+          }
+          showBanner(msg.error, { isError: true, actions });
         } else if (state.acpConnected) {
           hideBanner();
         }
@@ -561,10 +563,13 @@
         if (state.settings.page) renderSettings();
         showBanner("Sign in with Google to start chatting.", {
           isError: false,
-          actions: [
-            { label: "Sign in with Google", onClick: startGoogleLogin },
-            { label: "Terminal", onClick: openTerminalView },
-          ],
+          actions:
+            state.isAdmin === false
+              ? []
+              : [
+                  { label: "Sign in with Google", onClick: startGoogleLogin },
+                  { label: "Terminal", onClick: openTerminalView },
+                ],
         });
         break;
       case "login_update":
@@ -707,6 +712,7 @@
           state.loadingOlderHistory = false;
           renderTimeline();
         }
+        if (btwCtrl) btwCtrl.handleError();
         showToast(msg.error || "Error");
         break;
       case "older_history": {
@@ -729,11 +735,12 @@
         break;
       }
       case "local_command_result":
-        if (msg.command === "usage" && state.settings.usageLoading) {
+        if (msg.command === "usage") {
+          const wasSettingsLoad = state.settings.usageLoading;
           state.settings.usageLoading = false;
           state.settings.usage = msg.data || { text: msg.text || "" };
           if (state.settings.page) renderSettings();
-          break;
+          if (wasSettingsLoad && state.activeInfoCommand !== "usage") break;
         }
         renderLocalCommandResult(msg);
         break;
@@ -749,7 +756,10 @@
         if (state.settings.page) renderSettings();
         break;
       case "settings_result":
-        if (msg.ok && msg.action === "addon") state.settings.addonChanged = true;
+        if (msg.ok && msg.action === "addon" && msg.message !== "Saved and applied.") state.settings.addonChanged = true;
+        if (msg.ok && (msg.action === "app_toggle" || msg.action === "app_sync_mcp") && typeof msg.message === "string" && msg.message.includes("Restart agy")) {
+          state.settings.mcpChanged = true;
+        }
         if (!msg.ok && msg.action === "agy") state.settings.agyChanged = false;
         state.settings.notice = { ok: Boolean(msg.ok), text: msg.message || (msg.ok ? "Saved" : "Something went wrong") };
         if (msg.ok && msg.action === "logout") {
@@ -793,6 +803,21 @@
         }
         break;
       }
+      case "btw_start":
+        if (btwCtrl) btwCtrl.handleStart(msg);
+        break;
+      case "btw_chunk":
+        if (btwCtrl) btwCtrl.handleChunk(msg);
+        break;
+      case "btw_tool":
+        if (btwCtrl) btwCtrl.handleTool(msg);
+        break;
+      case "btw_end":
+        if (btwCtrl) btwCtrl.handleEnd(msg);
+        break;
+      case "btw_promoted":
+        if (btwCtrl) btwCtrl.handlePromoted(msg);
+        break;
     }
   }
 
@@ -862,6 +887,10 @@
     state.waitingSessionIds = Array.isArray(s.waitingSessionIds) ? s.waitingSessionIds : [];
     state.unreadSessionIds = Array.isArray(s.unreadSessionIds) ? s.unreadSessionIds : [];
     state.modes = s.modes || {};
+    state.isAdmin = s.isAdmin !== false;
+    if (els.btnOpenTerminal) {
+      els.btnOpenTerminal.classList.toggle("hidden", !state.isAdmin);
+    }
     state.allowTurbo = Boolean(s.allowTurbo);
     state.turboMode = Boolean(s.turboMode);
     state.configOptions = s.configOptions || [];
@@ -882,6 +911,7 @@
     renderPermissions();
     renderBackgroundActivities();
     renderQueue();
+    if (btwCtrl) btwCtrl.syncFromState(s.btwItems || []);
     renderSessions();
     updateRunningUI();
     updateBackgroundRunningBadge();
@@ -893,19 +923,21 @@
 
     if (s.authRequired) {
       showBanner("Sign in with Google to start chatting.", {
-        actions: [
-          { label: "Sign in with Google", onClick: startGoogleLogin },
-          { label: "Terminal", onClick: openTerminalView },
-        ],
+        actions:
+          state.isAdmin === false
+            ? []
+            : [
+                { label: "Sign in with Google", onClick: startGoogleLogin },
+                { label: "Terminal", onClick: openTerminalView },
+              ],
       });
     } else if (s.lastError && !s.connected) {
-      showBanner(s.lastError, {
-        isError: true,
-        actions: [
-          { label: "Reconnect", onClick: () => sendWS({ type: "restart_acp" }) },
-          { label: "Terminal", onClick: openTerminalView },
-        ],
-      });
+      const actions = [];
+      if (state.isAdmin !== false) {
+        actions.push({ label: "Reconnect", onClick: () => sendWS({ type: "restart_acp" }) });
+        actions.push({ label: "Terminal", onClick: openTerminalView });
+      }
+      showBanner(s.lastError, { isError: true, actions });
     } else {
       hideBanner();
     }
@@ -973,7 +1005,7 @@
         ? modeOpt.options
         : (state.modes.availableModes || []).map((m) => ({ value: m.id, name: m.name, description: m.description }));
     const modeOptions = rawModeOptions.map((m) => ({ ...m }));
-    if (state.allowTurbo && !modeOptions.some((m) => m.value === "turbo")) {
+    if (state.allowTurbo && state.isAdmin !== false && !modeOptions.some((m) => m.value === "turbo")) {
       modeOptions.push({ value: "turbo", name: uiLabel("⚡", "Turbo") });
     }
     const rawCurrentMode =
@@ -2123,6 +2155,8 @@
     } else if (els.slashPopover && !els.slashPopover.classList.contains("hidden")) {
       hideSlashPopover();
       e.preventDefault();
+    } else if (btwCtrl && btwCtrl.handleEscape()) {
+      e.preventDefault();
     }
   });
 
@@ -2141,6 +2175,21 @@
     if (!state.attachments.length && text.startsWith("/")) {
       const cmdToken = text.slice(1).split(/\s+/)[0].toLowerCase();
       const rest = text.slice(1 + cmdToken.length).trim();
+      if (cmdToken === "btw") {
+        els.promptInput.value = "";
+        autoResizeInput();
+        hideSlashPopover();
+        updateSendEnabled();
+        if (rest) {
+          if (btwCtrl) btwCtrl.ask(rest);
+        } else if (btwCtrl && !btwCtrl.reopenOrPrompt()) {
+          els.promptInput.value = "/btw ";
+          els.promptInput.focus();
+          autoResizeInput();
+          updateSendEnabled();
+        }
+        return;
+      }
       if (cmdToken === "artifact" || cmdToken === "artifacts") {
         els.promptInput.value = "";
         autoResizeInput();
@@ -2191,8 +2240,9 @@
 
   // Slash command menu (Local instant menus + ACP skills/workflows + HA shortcuts)
   const localSlashCommands = [
+    { name: "btw", description: "Ask a read-only side question without interrupting the agent", tag: "app", instant: false },
     { name: "artifact", description: "View artifacts produced in this conversation", tag: "app", instant: true },
-    { name: "usage", description: "Show account quota usage & reset timers", tag: "app", instant: true },
+    { name: "usage", description: "Show session tokens, context & account quota", tag: "app", instant: true },
     { name: "model", description: "Open model & thinking level selector", tag: "app", instant: true },
     { name: "mode", description: "Open execution mode selector", tag: "app", instant: true },
     { name: "settings", description: "Open settings for agy, this chat and the add-on", tag: "app", instant: true },
@@ -2270,10 +2320,18 @@
       return;
     }
     if (name === "terminal") {
+      if (state.isAdmin === false) {
+        showToast("Terminal access requires a Home Assistant administrator.");
+        return;
+      }
       openTerminalView();
       return;
     }
     if (name === "restart") {
+      if (state.isAdmin === false) {
+        showToast("Restarting ACP requires a Home Assistant administrator.");
+        return;
+      }
       showToast("Restarting ACP…");
       sendWS({ type: "restart_acp" });
       return;
@@ -2303,8 +2361,106 @@
     if (cmd === "usage") {
       const wrap = document.createElement("div");
       wrap.className = "usage-modal-content";
-      const groups = msg.data && Array.isArray(msg.data.groups) ? msg.data.groups : [];
+      const data = msg.data && typeof msg.data === "object" ? msg.data : null;
+      const groups = data && Array.isArray(data.groups) ? data.groups : [];
+
+      let sessionInfo = data && data.session && typeof data.session === "object" ? data.session : null;
+      if (!sessionInfo && Number(state.usage.size || 0) > 0) {
+        const u = Number(state.usage.used || 0);
+        const s = Number(state.usage.size || 0);
+        sessionInfo = {
+          context_used: u,
+          context_size: s,
+          context_percent: Math.max(0, Math.min(100, Math.round((u / s) * 100))),
+        };
+      }
+
+      let renderedAny = false;
+
+      if (sessionInfo) {
+        const ctxSize = Number(sessionInfo.context_size || 0);
+        const ctxUsed = Number(sessionInfo.context_used || 0);
+        const hasTotal = sessionInfo.total_tokens !== undefined && sessionInfo.total_tokens !== null;
+        const details = Array.isArray(sessionInfo.details) ? sessionInfo.details : [];
+        if (ctxSize > 0 || hasTotal || details.length) {
+          renderedAny = true;
+          const sGrp = document.createElement("div");
+          sGrp.className = "usage-group";
+          const sHdr = document.createElement("div");
+          sHdr.className = "usage-group-title";
+          sHdr.textContent = "This Session";
+          sGrp.appendChild(sHdr);
+
+          if (ctxSize > 0) {
+            const usedPct =
+              sessionInfo.context_percent !== undefined && sessionInfo.context_percent !== null
+                ? Math.max(0, Math.min(100, Math.round(Number(sessionInfo.context_percent))))
+                : Math.max(0, Math.min(100, Math.round((ctxUsed / ctxSize) * 100)));
+            const lvl = usedPct >= 85 ? "low" : usedPct >= 60 ? "mid" : "high";
+            const row = document.createElement("div");
+            row.className = "usage-bucket";
+
+            const top = document.createElement("div");
+            top.className = "usage-bucket-top";
+            const label = document.createElement("span");
+            label.textContent = "Context Window";
+            const val = document.createElement("span");
+            val.className = "usage-bucket-pct " + lvl;
+            val.textContent = `${usedPct}%`;
+            top.append(label, val);
+
+            const bar = document.createElement("div");
+            bar.className = "usage-bucket-bar";
+            const fill = document.createElement("div");
+            fill.className = "usage-bucket-fill " + lvl;
+            fill.style.width = `${usedPct}%`;
+            bar.appendChild(fill);
+
+            const note = document.createElement("div");
+            note.className = "usage-bucket-note";
+            note.textContent = `${ctxUsed.toLocaleString()} / ${ctxSize.toLocaleString()} tokens`;
+
+            row.append(top, bar, note);
+            sGrp.appendChild(row);
+          }
+
+          if (hasTotal) {
+            const stat = document.createElement("div");
+            stat.className = "usage-stat-row";
+            const lbl = document.createElement("span");
+            lbl.textContent = "Total tokens";
+            const val = document.createElement("span");
+            val.className = "usage-stat-val";
+            val.textContent = Number(sessionInfo.total_tokens).toLocaleString();
+            stat.append(lbl, val);
+            sGrp.appendChild(stat);
+            if (sessionInfo.total_tokens_detail) {
+              const note = document.createElement("div");
+              note.className = "usage-bucket-note";
+              note.textContent = String(sessionInfo.total_tokens_detail);
+              sGrp.appendChild(note);
+            }
+          }
+
+          details.forEach((d) => {
+            if (!d || !d.label) return;
+            const stat = document.createElement("div");
+            stat.className = "usage-stat-row";
+            const lbl = document.createElement("span");
+            lbl.textContent = String(d.label);
+            const val = document.createElement("span");
+            val.className = "usage-stat-val";
+            val.textContent = String(d.value ?? "");
+            stat.append(lbl, val);
+            sGrp.appendChild(stat);
+          });
+
+          wrap.appendChild(sGrp);
+        }
+      }
+
       if (groups.length) {
+        renderedAny = true;
         groups.forEach((g) => {
           const grp = document.createElement("div");
           grp.className = "usage-group";
@@ -2341,7 +2497,7 @@
             bar.appendChild(fill);
 
             row.append(top, bar);
-            const resetNote = b.description || (b.reset_time ? `Resets ${formatResetTime(b.reset_time)}` : "");
+            const resetNote = b.description || b.reset_text || (b.reset_time ? `Resets ${formatResetTime(b.reset_time)}` : "");
             if (resetNote) {
               const note = document.createElement("div");
               note.className = "usage-bucket-note";
@@ -2352,13 +2508,17 @@
           });
           wrap.appendChild(grp);
         });
-        if (msg.data && msg.data.description) {
-          const foot = document.createElement("p");
-          foot.className = "usage-footnote";
-          foot.textContent = msg.data.description;
-          wrap.appendChild(foot);
-        }
-      } else {
+      }
+
+      if (data && data.description) {
+        renderedAny = true;
+        const foot = document.createElement("p");
+        foot.className = "usage-footnote";
+        foot.textContent = data.description;
+        wrap.appendChild(foot);
+      }
+
+      if (!renderedAny) {
         const pre = document.createElement("pre");
         pre.className = "info-pre";
         pre.textContent = msg.text || "No usage data available.";
@@ -2614,6 +2774,14 @@
     openInfoModal,
     showToast,
     markdown,
+  });
+  btwCtrl = window.AgBtw.createBtwController({
+    cardEl: els.btwCard,
+    state,
+    sendWS,
+    renderMarkdown,
+    wireCopyButtons,
+    showToast,
   });
   settingsCtrl = window.AgSettings.createSettingsController({
     els,

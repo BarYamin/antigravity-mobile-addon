@@ -230,6 +230,16 @@ case "${MCP_STATUS}" in
         ;;
 esac
 
+# 3c. Auto-wire MCP servers for enabled Connected Apps (opt-in via allowed_apps)
+if [ -f /opt/antigravity-mobile/app_integrations.py ]; then
+    APP_MCP_OUT=$(python3 /opt/antigravity-mobile/app_integrations.py --sync 2>/dev/null || true)
+    if [ -n "${APP_MCP_OUT}" ]; then
+        while IFS= read -r line; do
+            [ -n "${line}" ] && bashio::log.info "Connected app MCP: ${line}"
+        done <<< "${APP_MCP_OUT}"
+    fi
+fi
+
 # 4. Environment configuration shared by web ACP server & fallback terminal
 GEMINI_API_KEY_VAL=$(bashio::config 'gemini_api_key')
 AUTO_BACKUP_VAL=$(bashio::config 'auto_backup_before_edit')
@@ -237,6 +247,11 @@ EXEC_MODE_VAL=$(bashio::config 'execution_mode')
 ALLOW_TURBO_VAL=$(bashio::config 'allow_turbo_mode')
 WORK_DIR_VAL=$(bashio::config 'working_directory')
 TERMINAL_TAB_VAL=$(bashio::config 'enable_terminal_tab')
+PER_USER_CHATS_VAL=$(bashio::config 'per_user_chats')
+ALLOWED_NON_ADMIN_JSON="[]"
+if [ -r /data/options.json ] && command -v jq >/dev/null 2>&1; then
+    ALLOWED_NON_ADMIN_JSON=$(jq -c '.allowed_non_admin_users // [] | if type == "array" then [.[] | strings] else [] end' /data/options.json 2>/dev/null || echo "[]")
+fi
 
 if [ -d "/homeassistant" ]; then
     if [ ! -e "/config" ]; then
@@ -260,6 +275,8 @@ fi
         printf 'export AGY_ALLOW_TURBO=%q\n' "${ALLOW_TURBO_VAL:-false}"
         printf 'export AGY_WORK_DIR=%q\n' "${WORK_DIR_VAL}"
         printf 'export AGY_ENABLE_TERMINAL=%q\n' "${TERMINAL_TAB_VAL}"
+        printf 'export AGY_PER_USER_CHATS=%q\n' "${PER_USER_CHATS_VAL:-false}"
+        printf 'export AGY_ALLOWED_NON_ADMIN_USERS=%q\n' "${ALLOWED_NON_ADMIN_JSON}"
         if [ -n "${GEMINI_API_KEY_VAL}" ] && [ "${GEMINI_API_KEY_VAL}" != "null" ]; then
             printf 'export GEMINI_API_KEY=%q\n' "${GEMINI_API_KEY_VAL}"
         fi

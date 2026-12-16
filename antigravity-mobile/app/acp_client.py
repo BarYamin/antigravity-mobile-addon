@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 import os
@@ -25,6 +26,184 @@ EventCallback = Callable[[dict[str, Any]], Awaitable[None]]
 
 _SESSION_ID_RE = _artifacts.SESSION_ID_RE
 _BEARER_TOKEN_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"']+")
+_USAGE_HEADING_RE = re.compile(r"^#{1,6}\s+(.+?)\s*$")
+_USAGE_CONTEXT_RE = re.compile(
+    r"^-\s*Context:\s*([\d,]+)\s*/\s*([\d,]+)(?:\s*tokens)?(?:\s*\((\d+(?:\.\d+)?)%\))?\s*$",
+    re.IGNORECASE,
+)
+_USAGE_TOTAL_TOKENS_RE = re.compile(
+    r"^-\s*Total\s+tokens:\s*([\d,]+)(?:\s*\((.+)\))?\s*$",
+    re.IGNORECASE,
+)
+_USAGE_KV_RE = re.compile(r"^-\s*([^:]+?):\s*(.+?)\s*$")
+_USAGE_GROUP_RE = re.compile(r"^-\s*\*\*(.+?)\*\*(?:\s*[:—-]\s*(.*))?\s*$")
+_USAGE_BUCKET_RE = re.compile(r"^(.+?):\s*(\d+(?:\.\d+)?)%(?:\s*\((.+)\))?\s*$")
+
+
+def _context_usage_dict(raw: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(raw, dict):
+        return None
+    try:
+        used = int(raw.get("used") or 0)
+        size = int(raw.get("size") or 0)
+    except (TypeError, ValueError):
+        return None
+    if size <= 0:
+        return None
+    pct = max(0, min(100, int(round((used / size) * 100))))
+    return {
+        "context_used": max(0, used),
+        "context_size": size,
+        "context_percent": pct,
+    }
+
+
+def _normalize_usage_note(note: str) -> str:
+    cleaned = note.strip()
+    if cleaned.lower().startswith("resets "):
+        return "Resets " + cleaned[7:]
+    return cleaned
+
+
+def parse_acp_usage_markdown(
+    text: str,
+    *,
+    fallback_context: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """Parse `agy acp` `/usage` Markdown output into structured session + quota data.
+
+    Returns `None` if the text does not contain recognizable `/usage` sections,
+    allowing callers to fall back cleanly to `agy usage --json`.
+    """
+    if not text or not text.strip():
+        return None
+
+    section: str | None = None
+    session: dict[str, Any] = {}
+    session_details: list[dict[str, str]] = []
+    groups: list[dict[str, Any]] = []
+    current_group: dict[str, Any] | None = None
+    quota_notes: list[str] = []
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+
+        h_match = _USAGE_HEADING_RE.match(stripped)
+        if h_match:
+            title = h_match.group(1).strip().lower()
+            if title == "session" or title.startswith("session "):
+                section = "session"
+            elif title == "quota" or title.startswith("quota "):
+                section = "quota"
+                current_group = None
+            else:
+                section = None
+            continue
+
+        if section == "session":
+            ctx_m = _USAGE_CONTEXT_RE.match(stripped)
+            if ctx_m:
+                used = int(ctx_m.group(1).replace(",", ""))
+                size = int(ctx_m.group(2).replace(",", ""))
+                if ctx_m.group(3) is not None:
+                    pct = int(round(float(ctx_m.group(3))))
+                elif size > 0:
+                    pct = int(round((used / size) * 100))
+                else:
+                    pct = 0
+                session["context_used"] = max(0, used)
+                session["context_size"] = max(0, size)
+                session["context_percent"] = max(0, min(100, pct))
+                continue
+
+            tot_m = _USAGE_TOTAL_TOKENS_RE.match(stripped)
+            if tot_m:
+                session["total_tokens"] = int(tot_m.group(1).replace(",", ""))
+                if tot_m.group(2) and tot_m.group(2).strip():
+                    session["total_tokens_detail"] = tot_m.group(2).strip()
+                continue
+
+            kv_m = _USAGE_KV_RE.match(stripped)
+            if kv_m:
+                session_details.append({"label": kv_m.group(1).strip(), "value": kv_m.group(2).strip()})
+            continue
+
+        if section == "quota":
+            indent = len(raw_line) - len(raw_line.lstrip(" "))
+            if indent >= 2 and stripped.startswith("-") and current_group is not None:
+                body = stripped[1:].strip()
+                b_m = _USAGE_BUCKET_RE.match(body)
+                if b_m:
+                    pct_val = max(0.0, min(100.0, float(b_m.group(2))))
+                    bucket: dict[str, Any] = {
+                        "name": b_m.group(1).strip(),
+                        "remaining_fraction": round(pct_val / 100.0, 4),
+                    }
+                    if b_m.group(3):
+                        note = _normalize_usage_note(b_m.group(3))
+                        if note:
+                            bucket["description"] = note
+                            bucket["reset_text"] = note
+                    current_group["buckets"].append(bucket)
+                elif body:
+                    prev_desc = current_group.get("description") or ""
+                    current_group["description"] = f"{prev_desc}\n{body}".strip()
+                continue
+
+            g_m = _USAGE_GROUP_RE.match(stripped)
+            if g_m:
+                current_group = {"name": g_m.group(1).strip(), "buckets": []}
+                if g_m.group(2) and g_m.group(2).strip():
+                    current_group["description"] = g_m.group(2).strip()
+                groups.append(current_group)
+                continue
+
+            if stripped.startswith("-"):
+                body = stripped[1:].strip()
+                b_m = _USAGE_BUCKET_RE.match(body)
+                if b_m:
+                    if current_group is None:
+                        current_group = {"name": "Quota", "buckets": []}
+                        groups.append(current_group)
+                    pct_val = max(0.0, min(100.0, float(b_m.group(2))))
+                    bucket = {
+                        "name": b_m.group(1).strip(),
+                        "remaining_fraction": round(pct_val / 100.0, 4),
+                    }
+                    if b_m.group(3):
+                        note = _normalize_usage_note(b_m.group(3))
+                        if note:
+                            bucket["description"] = note
+                            bucket["reset_text"] = note
+                    current_group["buckets"].append(bucket)
+                elif body:
+                    quota_notes.append(body)
+                continue
+
+            quota_notes.append(stripped)
+
+    if session_details:
+        session["details"] = session_details
+
+    if not session and not groups and not quota_notes:
+        return None
+
+    if "context_size" not in session:
+        fallback_ctx = _context_usage_dict(fallback_context)
+        if fallback_ctx:
+            session.update(fallback_ctx)
+
+    parsed: dict[str, Any] = {
+        "source": "acp",
+        "groups": groups,
+    }
+    if session:
+        parsed["session"] = session
+    if quota_notes:
+        parsed["description"] = "\n".join(quota_notes)
+    return parsed
 
 # Bounds to prevent oversized WebSocket frames (HA Ingress ~4 MiB proxy limit)
 # and mobile WebView freezes when resuming large CLI conversations.
@@ -35,6 +214,13 @@ INITIAL_SYNC_MAX_ITEMS = 80
 INITIAL_SYNC_MAX_BYTES = 900_000
 HISTORY_PAGE_MAX_ITEMS = 60
 HISTORY_PAGE_MAX_BYTES = 500_000
+MAX_BTW_PER_SESSION = 5
+
+_BTW_PROMPT_PREFIX = (
+    "[Side question (/btw) — stay read-only: answer concisely using this conversation and "
+    "read-only inspection only. Do not edit files, run mutating commands, start subagents, "
+    "or schedule background tasks unless explicitly asked.]\n\n"
+)
 
 
 def _utc_now_iso() -> str:
@@ -91,9 +277,40 @@ class PendingPermission:
 
 
 @dataclass
+class BtwItem:
+    btw_id: str
+    parent_session_id: str
+    fork_session_id: str
+    question: str
+    answer: str = ""
+    tools: list[dict[str, Any]] = field(default_factory=list)
+    denied_tools: list[str] = field(default_factory=list)
+    status: str = "running"  # running | done | cancelled | error
+    error: str = ""
+    promoted: bool = False
+    created_at: str = field(default_factory=_utc_now_iso)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "btwId": self.btw_id,
+            "parentSessionId": self.parent_session_id,
+            "forkSessionId": self.fork_session_id,
+            "question": self.question,
+            "answer": self.answer,
+            "tools": list(self.tools),
+            "deniedTools": list(self.denied_tools),
+            "status": self.status,
+            "error": self.error,
+            "promoted": self.promoted,
+            "createdAt": self.created_at,
+        }
+
+
+@dataclass
 class SessionState:
     session_id: str
     title: str = "New Chat"
+    owner_user_id: str = ""
     timeline: list[dict[str, Any]] = field(default_factory=list)
     tool_call_index: dict[str, dict[str, Any]] = field(default_factory=dict)
     steps_tool_call_ids: set[str] = field(default_factory=set)
@@ -105,6 +322,13 @@ class SessionState:
     models: dict[str, Any] = field(default_factory=dict)
     config_options: list[dict[str, Any]] = field(default_factory=list)
     last_accessed: float = field(default_factory=time.time)
+
+
+@dataclass(eq=False)
+class _SubscriberEntry:
+    callback: EventCallback
+    session_getter: Callable[[], str | None] | None = None
+    user_context: tuple[str, bool] | None = None
 
 
 MAX_CACHED_IDLE_SESSIONS = 5
@@ -167,7 +391,7 @@ class ACPClient:
         self._next_id = 1
         self._pending_requests: dict[Any, asyncio.Future[dict[str, Any]]] = {}
         self._pending_permissions: dict[str, PendingPermission] = {}
-        self._subscribers: set[EventCallback] = set()
+        self._subscribers: set[_SubscriberEntry] = set()
 
         # Runtime state synced to reconnecting mobile clients
         self.connected = False
@@ -192,23 +416,106 @@ class ACPClient:
         self._running_tasks: dict[str, asyncio.Task[None]] = {}
         self._unread_sessions: set[str] = set()
         self._awaiting_input_sessions: set[str] = set()
+        self._usage_probe_lock = asyncio.Lock()
+        self._internal_usage_buffers: dict[str, list[str]] = {}
+        self._internal_usage_events: dict[str, asyncio.Event] = {}
+        self._btw_history: dict[str, list[BtwItem]] = {}
+        self._btw_by_fork: dict[str, BtwItem] = {}
+        self._btw_tasks: dict[str, asyncio.Task[None]] = {}
 
-    def _waiting_session_ids(self) -> list[str]:
+    def has_session_state(self, session_id: str | None) -> bool:
+        return bool(session_id and session_id in self._session_states)
+
+    def session_owner(self, session_id: str | None) -> str:
+        if not session_id:
+            return ""
+        st = self._session_states.get(session_id)
+        if st and st.owner_user_id:
+            return st.owner_user_id
+        meta = self._session_meta.get(session_id) or {}
+        return str(meta.get("ownerUserId") or "").strip()
+
+    def can_access_session(
+        self,
+        session_id: str | None,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> bool:
+        if user_id is None:
+            return True
+        uid = user_id.strip()
+        if not uid or not session_id:
+            return False
+        owner = self.session_owner(session_id)
+        if not owner:
+            return bool(is_admin)
+        return owner == uid
+
+    def require_session_access(
+        self,
+        session_id: str | None,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> None:
+        if not self.can_access_session(session_id, user_id=user_id, is_admin=is_admin):
+            raise PermissionError("You do not have access to this conversation")
+
+    def _is_session_viewed(self, session_id: str) -> bool:
+        if not session_id:
+            return False
+        has_legacy = any(sub.user_context is None for sub in self._subscribers)
+        if (has_legacy or not self._subscribers) and session_id == self.active_session_id:
+            return True
+        for sub in self._subscribers:
+            if sub.session_getter is not None:
+                try:
+                    if sub.session_getter() == session_id:
+                        return True
+                except Exception:
+                    pass
+        return False
+
+    def _state_for(self, session_id: str | None) -> SessionState:
+        if session_id and session_id in self._session_states:
+            return self._session_states[session_id]
+        return self._active_state()
+
+    def _waiting_session_ids(
+        self,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> list[str]:
         ids: list[str] = []
         for p in self._pending_permissions.values():
             sid = p.session_id
-            if sid and sid not in ids:
+            if sid and sid not in ids and self.can_access_session(sid, user_id=user_id, is_admin=is_admin):
                 ids.append(sid)
         for sid in self._awaiting_input_sessions:
-            if sid and sid not in ids:
+            if sid and sid not in ids and self.can_access_session(sid, user_id=user_id, is_admin=is_admin):
                 ids.append(sid)
         return ids
 
-    def _session_status_payload(self) -> dict[str, Any]:
+    def _session_status_payload(
+        self,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
         return {
-            "runningSessionIds": list(self._running_tasks.keys()),
-            "waitingSessionIds": self._waiting_session_ids(),
-            "unreadSessionIds": list(self._unread_sessions),
+            "runningSessionIds": [
+                sid
+                for sid in self._running_tasks.keys()
+                if self.can_access_session(sid, user_id=user_id, is_admin=is_admin)
+            ],
+            "waitingSessionIds": self._waiting_session_ids(user_id=user_id, is_admin=is_admin),
+            "unreadSessionIds": [
+                sid
+                for sid in self._unread_sessions
+                if self.can_access_session(sid, user_id=user_id, is_admin=is_admin)
+            ],
         }
 
     def _mark_asks_answered(self, st: SessionState) -> None:
@@ -346,7 +653,26 @@ class ACPClient:
         return changed
 
     async def _broadcast_session_statuses(self) -> None:
-        await self._broadcast({"type": "running_sessions", **self._session_status_payload()})
+        if not self._subscribers:
+            return
+        dead: list[_SubscriberEntry] = []
+        legacy_payload = {"type": "running_sessions", **self._session_status_payload()}
+        for sub in list(self._subscribers):
+            if sub.user_context is None:
+                payload = legacy_payload
+            else:
+                uid, is_admin = sub.user_context
+                payload = {
+                    "type": "running_sessions",
+                    **self._session_status_payload(user_id=uid, is_admin=is_admin),
+                }
+            try:
+                await sub.callback(payload)
+            except Exception:
+                logger.exception("Subscriber callback failed")
+                dead.append(sub)
+        for sub in dead:
+            self._subscribers.discard(sub)
 
     def _active_state(self) -> SessionState:
         if self.active_session_id and self.active_session_id in self._session_states:
@@ -366,10 +692,21 @@ class ACPClient:
         return bool(self._running_tasks)
 
     def _prune_session_states(self) -> None:
+        protected = {sid for sid in self._running_tasks}
+        if self.active_session_id:
+            protected.add(self.active_session_id)
+        for sub in self._subscribers:
+            if sub.session_getter is not None:
+                try:
+                    sid = sub.session_getter()
+                    if sid:
+                        protected.add(sid)
+                except Exception:
+                    pass
         idle = [
             (st.last_accessed, sid)
             for sid, st in self._session_states.items()
-            if sid != self.active_session_id and sid not in self._running_tasks
+            if sid not in protected
         ]
         if len(idle) <= MAX_CACHED_IDLE_SESSIONS:
             return
@@ -448,7 +785,13 @@ class ACPClient:
             return (current_s, None)
         return (None, None)
 
-    async def _apply_default_model(self) -> None:
+    async def _apply_default_model(
+        self,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> None:
         raw_setting = self._read_default_model_setting()
         if not raw_setting:
             return
@@ -456,28 +799,47 @@ class ACPClient:
         if not base_model:
             return
 
-        cur_model, matched_model = self._match_config_option(self.config_options, "model", base_model)
+        target_sid = session_id if user_id is not None else (session_id or self.active_session_id)
+        if not target_sid:
+            return
+        st = self._state_for(target_sid)
+        opts = st.config_options or self.config_options
+
+        cur_model, matched_model = self._match_config_option(opts, "model", base_model)
         if matched_model is None and desired_effort is None:
             m = re.match(r"^(?P<base>.+?)-(?P<effort>low|medium|high|xhigh)$", base_model, re.IGNORECASE)
             if m:
                 alt_base = m.group("base").strip()
-                cur_model, matched_model = self._match_config_option(self.config_options, "model", alt_base)
+                cur_model, matched_model = self._match_config_option(opts, "model", alt_base)
                 if matched_model is not None:
                     desired_effort = m.group("effort").lower()
 
         if matched_model and matched_model != cur_model:
             try:
-                await self.set_config_option("model", matched_model)
+                await self.set_config_option(
+                    "model",
+                    matched_model,
+                    session_id=target_sid,
+                    user_id=user_id,
+                    is_admin=is_admin,
+                )
             except Exception:
                 logger.warning("Failed to apply default model %s", matched_model)
 
         if desired_effort:
+            opts = self._state_for(target_sid).config_options or self.config_options
             cur_effort, matched_effort = self._match_config_option(
-                self.config_options, "thought_level", desired_effort, aliases=self._EFFORT_ALIASES
+                opts, "thought_level", desired_effort, aliases=self._EFFORT_ALIASES
             )
             if matched_effort and matched_effort != cur_effort:
                 try:
-                    await self.set_config_option("thought_level", matched_effort)
+                    await self.set_config_option(
+                        "thought_level",
+                        matched_effort,
+                        session_id=target_sid,
+                        user_id=user_id,
+                        is_admin=is_admin,
+                    )
                 except Exception:
                     logger.warning("Failed to apply default effort %s", matched_effort)
 
@@ -512,12 +874,37 @@ class ACPClient:
         except Exception as exc:
             logger.warning("Failed saving session metadata %s: %s", self.meta_path, exc)
 
-    def list_artifacts(self, session_id: str | None = None) -> dict[str, Any]:
-        sid = (session_id or self.active_session_id or "").strip()
+    def list_artifacts(
+        self,
+        session_id: str | None = None,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
+        if user_id is not None:
+            sid = (session_id or "").strip()
+            if not sid:
+                return {"sessionId": None, "artifacts": []}
+            self.require_session_access(sid, user_id=user_id, is_admin=is_admin)
+            return _artifacts.list_artifacts(sid, env=self.env)
+        sid = session_id.strip() if session_id is not None else (self.active_session_id or "").strip()
         return _artifacts.list_artifacts(sid, env=self.env)
 
-    def read_artifact(self, name: str, session_id: str | None = None) -> dict[str, Any]:
-        sid = (session_id or self.active_session_id or "").strip()
+    def read_artifact(
+        self,
+        name: str,
+        session_id: str | None = None,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
+        if user_id is not None:
+            sid = (session_id or "").strip()
+            if not sid:
+                raise RuntimeError("No active conversation selected")
+            self.require_session_access(sid, user_id=user_id, is_admin=is_admin)
+            return _artifacts.read_artifact(sid, name, env=self.env)
+        sid = session_id.strip() if session_id is not None else (self.active_session_id or "").strip()
         return _artifacts.read_artifact(sid, name, env=self.env)
 
     def resolve_artifact_image(self, session_id: str, name: str) -> tuple[Path, str]:
@@ -535,18 +922,31 @@ class ACPClient:
         title = str(meta.get("title") or "").strip()
         return title or None
 
-    def _enrich_sessions(self, sessions: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _enrich_sessions(
+        self,
+        sessions: list[dict[str, Any]],
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> list[dict[str, Any]]:
         enriched: list[dict[str, Any]] = []
         for s in sessions:
             item = dict(s)
             sid = str(item.get("sessionId") or "")
             meta = self._session_meta.get(sid) or {}
+            if meta.get("btwHidden") is True:
+                continue
             if meta.get("deleted") is True and sid != self.active_session_id and sid not in self._running_tasks:
+                continue
+            if not self.can_access_session(sid, user_id=user_id, is_admin=is_admin):
                 continue
             custom_title = str(meta.get("title") or "").strip()
             if custom_title:
                 item["title"] = custom_title
             item["pinned"] = bool(meta.get("pinned", False))
+            owner = str(meta.get("ownerUserId") or "").strip()
+            if owner:
+                item["ownerUserId"] = owner
             enriched.append(item)
         enriched.sort(key=lambda s: 0 if s.get("pinned") else 1)
         return enriched
@@ -616,11 +1016,86 @@ class ACPClient:
             return list(self.clean_command)
         return [self._agy_binary(), "conversations", "clean", "--yes"]
 
+    def _acp_supports_usage(self) -> bool:
+        return any(
+            isinstance(cmd, dict) and str(cmd.get("name") or "").strip().lower() == "usage"
+            for cmd in self.available_commands
+        )
+
+    async def _run_acp_usage(
+        self,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any] | None:
+        """Query live session + quota usage via ACP `/usage` when the target session is idle.
+
+        Returns `None` when ACP is disconnected, does not advertise `/usage`, the target
+        session is missing/inaccessible/busy/loading, or the response cannot be parsed, so
+        callers can fall back to `agy usage --json`.
+        """
+        if not self.connected or not self._acp_supports_usage():
+            return None
+        if user_id is not None:
+            if not session_id:
+                return None
+            self.require_session_access(session_id, user_id=user_id, is_admin=is_admin)
+            target_sid = session_id
+        else:
+            target_sid = session_id or self.active_session_id
+        if not target_sid:
+            return None
+
+        async with self._usage_probe_lock:
+            sid = target_sid
+            if (
+                not self.connected
+                or not sid
+                or sid in self._running_tasks
+                or self._loading_session_id == sid
+                or not self._acp_supports_usage()
+            ):
+                return None
+
+            buf: list[str] = []
+            done_event = asyncio.Event()
+            self._internal_usage_buffers[sid] = buf
+            self._internal_usage_events[sid] = done_event
+            try:
+                await self._request(
+                    "session/prompt",
+                    {"sessionId": sid, "prompt": [{"type": "text", "text": "/usage"}]},
+                    timeout=10.0,
+                )
+            except Exception as exc:
+                logger.debug("ACP /usage probe failed for session %s; falling back to CLI: %s", sid, exc)
+                return None
+            finally:
+                self._internal_usage_buffers.pop(sid, None)
+                self._internal_usage_events.pop(sid, None)
+                done_event.set()
+
+            st_usage = self._session_states[sid].usage if sid in self._session_states else self.usage
+            raw_text = _BEARER_TOKEN_RE.sub(r"\1[REDACTED]", "".join(buf).strip())
+            parsed = parse_acp_usage_markdown(raw_text, fallback_context=st_usage)
+            if parsed is None:
+                logger.debug("ACP /usage output was not recognized; falling back to CLI")
+                return None
+
+            if len(raw_text) > 12_000:
+                raw_text = _truncate_str(raw_text, 12_000)
+
+            return {"command": "usage", "data": parsed, "text": raw_text}
+
     async def run_cli_info(
         self,
         command_name: str,
         *,
         cli_prefix: list[str] | None = None,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = True,
     ) -> dict[str, Any]:
         cmd_key = (command_name or "").strip().lower()
         allowed: dict[str, list[str]] = {
@@ -631,6 +1106,15 @@ class ACPClient:
         }
         if cmd_key not in allowed:
             raise ValueError(f"Unsupported CLI info command: {command_name}")
+
+        if cmd_key == "usage":
+            acp_usage = await self._run_acp_usage(
+                session_id=session_id,
+                user_id=user_id,
+                is_admin=is_admin,
+            )
+            if acp_usage is not None:
+                return acp_usage
 
         prefix = list(cli_prefix) if cli_prefix is not None else [self._agy_binary()]
         full_cmd = [*prefix, *allowed[cmd_key]]
@@ -671,31 +1155,128 @@ class ACPClient:
             except json.JSONDecodeError:
                 data = None
 
+        if cmd_key == "usage":
+            if session_id and self.can_access_session(session_id, user_id=user_id, is_admin=is_admin):
+                ctx_raw = self._session_states[session_id].usage if session_id in self._session_states else {}
+            elif user_id is not None:
+                ctx_raw = {}
+            else:
+                ctx_raw = self.usage
+            if isinstance(data, dict):
+                data.setdefault("source", "cli")
+                if "session" not in data:
+                    ctx = _context_usage_dict(ctx_raw)
+                    if ctx:
+                        data["session"] = ctx
+            else:
+                ctx = _context_usage_dict(ctx_raw)
+                if ctx:
+                    data = {"source": "cli", "groups": [], "session": ctx}
+
         if len(stdout_text) > 12_000:
             stdout_text = _truncate_str(stdout_text, 12_000)
 
         return {"command": cmd_key, "data": data, "text": stdout_text}
 
-    def subscribe(self, callback: EventCallback) -> Callable[[], None]:
-        self._subscribers.add(callback)
+    def subscribe(
+        self,
+        callback: EventCallback,
+        *,
+        session_getter: Callable[[], str | None] | None = None,
+        user_context: tuple[str, bool] | None = None,
+    ) -> Callable[[], None]:
+        entry = _SubscriberEntry(
+            callback=callback,
+            session_getter=session_getter,
+            user_context=user_context,
+        )
+        self._subscribers.add(entry)
 
         def unsubscribe() -> None:
-            self._subscribers.discard(callback)
+            self._subscribers.discard(entry)
 
         return unsubscribe
 
-    async def _broadcast(self, event: dict[str, Any]) -> None:
+    async def _broadcast(
+        self,
+        event: dict[str, Any],
+        *,
+        legacy_only: bool = False,
+        target_user_id: str | None = None,
+    ) -> None:
         if not self._subscribers:
             return
-        dead: list[EventCallback] = []
-        for cb in list(self._subscribers):
+        dead: list[_SubscriberEntry] = []
+        for sub in list(self._subscribers):
+            if legacy_only and sub.user_context is not None:
+                continue
+            if target_user_id is not None and sub.user_context is not None:
+                if sub.user_context[0] != target_user_id:
+                    continue
             try:
-                await cb(event)
+                await sub.callback(event)
             except Exception:
                 logger.exception("Subscriber callback failed")
-                dead.append(cb)
-        for cb in dead:
-            self._subscribers.discard(cb)
+                dead.append(sub)
+        for sub in dead:
+            self._subscribers.discard(sub)
+
+    async def _emit_session_event(self, session_id: str | None, event: dict[str, Any]) -> None:
+        if not self._subscribers:
+            return
+        payload = event if "sessionId" in event or not session_id else {**event, "sessionId": session_id}
+        dead: list[_SubscriberEntry] = []
+        for sub in list(self._subscribers):
+            if sub.user_context is None:
+                if session_id and self.active_session_id and session_id != self.active_session_id:
+                    continue
+            else:
+                uid, is_admin = sub.user_context
+                if session_id and not self.can_access_session(session_id, user_id=uid, is_admin=is_admin):
+                    continue
+                if sub.session_getter is not None:
+                    try:
+                        viewed_sid = sub.session_getter()
+                    except Exception:
+                        viewed_sid = None
+                    if session_id and viewed_sid != session_id:
+                        continue
+            try:
+                await sub.callback(payload)
+            except Exception:
+                logger.exception("Subscriber callback failed")
+                dead.append(sub)
+        for sub in dead:
+            self._subscribers.discard(sub)
+
+    async def _broadcast_sessions_list(
+        self,
+        raw_sessions: list[dict[str, Any]],
+        *,
+        target_user_id: str | None = None,
+    ) -> None:
+        if not self._subscribers:
+            return
+        dead: list[_SubscriberEntry] = []
+        legacy_payload = {"type": "sessions_list", "sessions": self._enrich_sessions(raw_sessions)}
+        for sub in list(self._subscribers):
+            if sub.user_context is None:
+                payload = legacy_payload
+            else:
+                uid, is_admin = sub.user_context
+                if target_user_id is not None and uid != target_user_id:
+                    continue
+                payload = {
+                    "type": "sessions_list",
+                    "sessions": self._enrich_sessions(raw_sessions, user_id=uid, is_admin=is_admin),
+                }
+            try:
+                await sub.callback(payload)
+            except Exception:
+                logger.exception("Subscriber callback failed")
+                dead.append(sub)
+        for sub in dead:
+            self._subscribers.discard(sub)
 
     async def start(self) -> dict[str, Any]:
         """Spawn `agy acp` and perform the ACP initialize handshake."""
@@ -780,10 +1361,22 @@ class ACPClient:
     async def _cleanup_process(self) -> None:
         self.connected = False
         self._loading_session_id = None
+        self.available_commands = []
+        self._internal_usage_buffers.clear()
+        for ev in list(self._internal_usage_events.values()):
+            ev.set()
+        self._internal_usage_events.clear()
         for task in list(self._running_tasks.values()):
             if not task.done():
                 task.cancel()
         self._running_tasks.clear()
+        for task in list(self._btw_tasks.values()):
+            if not task.done():
+                task.cancel()
+        self._btw_tasks.clear()
+        for btw in list(self._btw_by_fork.values()):
+            if btw.status == "running":
+                btw.status = "cancelled"
         self._unread_sessions.clear()
         self._awaiting_input_sessions.clear()
         self._session_states.clear()
@@ -949,8 +1542,53 @@ class ACPClient:
             await self._handle_session_update(params)
 
     async def _handle_permission_request(self, rpc_id: Any, params: dict[str, Any]) -> None:
-        req_id = str(uuid.uuid4())
         session_id = params.get("sessionId") or self.active_session_id or ""
+        btw = self._btw_by_fork.get(session_id) if session_id else None
+        if btw is not None and not btw.promoted:
+            # CLI-style /btw: never pop competing permission modals; auto-deny approval prompts
+            # so read-only allowed tools run seamlessly and /btw stays non-intrusive.
+            options = params.get("options") or []
+            reject_id: str | None = None
+            for opt in options:
+                if not isinstance(opt, dict):
+                    continue
+                kind = str(opt.get("kind") or "").lower()
+                opt_id = str(opt.get("optionId") or "")
+                if kind in ("reject_once", "reject", "deny", "reject_always") or (
+                    opt_id and ("reject" in opt_id.lower() or "deny" in opt_id.lower())
+                ):
+                    reject_id = opt_id
+                    if kind == "reject_once":
+                        break
+            if reject_id:
+                result: dict[str, Any] = {"outcome": {"outcome": "selected", "optionId": reject_id}}
+            else:
+                result = {"outcome": {"outcome": "cancelled"}}
+            await self._write_json({"jsonrpc": "2.0", "id": rpc_id, "result": result})
+
+            tc = params.get("toolCall") or {}
+            tool_name = str(tc.get("name") or tc.get("title") or tc.get("kind") or "tool").strip()
+            if tool_name and tool_name not in btw.denied_tools:
+                btw.denied_tools.append(tool_name)
+            tc_id = str(tc.get("toolCallId") or "")
+            if tc_id:
+                for t in btw.tools:
+                    if t.get("toolCallId") == tc_id:
+                        t["status"] = "denied"
+                        break
+            await self._emit_session_event(
+                btw.parent_session_id,
+                {
+                    "type": "btw_tool",
+                    "btwId": btw.btw_id,
+                    "parentSessionId": btw.parent_session_id,
+                    "tools": list(btw.tools),
+                    "deniedTools": list(btw.denied_tools),
+                },
+            )
+            return
+
+        req_id = str(uuid.uuid4())
         perm = PendingPermission(
             request_id=req_id,
             rpc_id=rpc_id,
@@ -958,8 +1596,10 @@ class ACPClient:
             params=params,
         )
         self._pending_permissions[req_id] = perm
-        if not session_id or session_id == self.active_session_id:
-            await self._broadcast({"type": "permission_request", "permission": perm.to_dict()})
+        await self._emit_session_event(
+            session_id or self.active_session_id,
+            {"type": "permission_request", "permission": perm.to_dict()},
+        )
         await self._broadcast_session_statuses()
 
     async def respond_permission(
@@ -967,10 +1607,16 @@ class ACPClient:
         request_id: str,
         option_id: str | None = None,
         cancelled: bool = False,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
     ) -> bool:
-        perm = self._pending_permissions.pop(request_id, None)
+        perm = self._pending_permissions.get(request_id)
         if not perm:
             return False
+        if perm.session_id:
+            self.require_session_access(perm.session_id, user_id=user_id, is_admin=is_admin)
+        self._pending_permissions.pop(request_id, None)
 
         if cancelled or not option_id:
             result = {"outcome": {"outcome": "cancelled"}}
@@ -978,19 +1624,83 @@ class ACPClient:
             result = {"outcome": {"outcome": "selected", "optionId": option_id}}
 
         await self._write_json({"jsonrpc": "2.0", "id": perm.rpc_id, "result": result})
-        await self._broadcast(
+        await self._emit_session_event(
+            perm.session_id or self.active_session_id,
             {
                 "type": "permission_resolved",
                 "requestId": request_id,
                 "optionId": option_id,
                 "cancelled": cancelled,
-            }
+            },
         )
         await self._broadcast_session_statuses()
         return True
 
+    async def _handle_btw_update(self, btw: BtwItem, update: dict[str, Any]) -> None:
+        kind = update.get("sessionUpdate")
+
+        if kind == "agent_message_chunk":
+            content = update.get("content") or {}
+            text = content.get("text", "") if content.get("type") == "text" else ""
+            if text:
+                if len(btw.answer) < MAX_TEXT_ITEM_CHARS:
+                    btw.answer += text
+                    if len(btw.answer) > MAX_TEXT_ITEM_CHARS:
+                        btw.answer = _truncate_str(btw.answer, MAX_TEXT_ITEM_CHARS)
+                await self._emit_session_event(
+                    btw.parent_session_id,
+                    {
+                        "type": "btw_chunk",
+                        "btwId": btw.btw_id,
+                        "parentSessionId": btw.parent_session_id,
+                        "text": text,
+                    },
+                )
+            return
+
+        if kind in ("tool_call", "tool_call_update"):
+            tc_id = str(update.get("toolCallId") or "")
+            raw_name = str(update.get("name") or update.get("title") or update.get("kind") or "").strip()
+            raw_title = str(update.get("title") or raw_name or "Tool").strip()
+            status = str(update.get("status") or ("completed" if kind == "tool_call_update" else "in_progress"))
+            existing = next((t for t in btw.tools if tc_id and t.get("toolCallId") == tc_id), None)
+            if existing is None:
+                if len(btw.tools) < 40:
+                    btw.tools.append(
+                        {
+                            "toolCallId": tc_id or f"btw-tc-{len(btw.tools) + 1}",
+                            "name": raw_name or raw_title,
+                            "title": _truncate_str(raw_title, 120),
+                            "status": status,
+                        }
+                    )
+            else:
+                if raw_name:
+                    existing["name"] = raw_name
+                if raw_title:
+                    existing["title"] = _truncate_str(raw_title, 120)
+                if existing.get("status") != "denied":
+                    existing["status"] = status
+            await self._emit_session_event(
+                btw.parent_session_id,
+                {
+                    "type": "btw_tool",
+                    "btwId": btw.btw_id,
+                    "parentSessionId": btw.parent_session_id,
+                    "tools": list(btw.tools),
+                    "deniedTools": list(btw.denied_tools),
+                },
+            )
+            return
+
     async def _handle_session_update(self, params: dict[str, Any]) -> None:
         session_id = params.get("sessionId") or self.active_session_id
+        if session_id:
+            btw = self._btw_by_fork.get(session_id)
+            if btw is not None and not btw.promoted:
+                await self._handle_btw_update(btw, params.get("update") or {})
+                return
+
         if session_id and session_id in self._session_states:
             st = self._session_states[session_id]
         elif not self.active_session_id or session_id == self.active_session_id:
@@ -999,7 +1709,7 @@ class ACPClient:
             return
 
         is_active = (not self.active_session_id) or (session_id == self.active_session_id)
-        should_broadcast = is_active and (self._loading_session_id != session_id)
+        should_emit = self._loading_session_id != session_id
 
         update = params.get("update") or {}
         kind = update.get("sessionUpdate")
@@ -1011,8 +1721,11 @@ class ACPClient:
                 self._sync_mode_config_option(mode_id, state_obj=st, update_active=is_active)
                 if is_active:
                     self.modes["currentModeId"] = mode_id
-            if is_active:
-                await self._broadcast({"type": "mode_update", "currentModeId": mode_id, "modes": self.modes})
+            modes_payload = copy.deepcopy(st.modes) if st.modes else copy.deepcopy(self.modes)
+            await self._emit_session_event(
+                session_id,
+                {"type": "mode_update", "currentModeId": mode_id, "modes": modes_payload},
+            )
             return
 
         if kind == "config_option_update":
@@ -1021,16 +1734,20 @@ class ACPClient:
                 st.config_options = opts
                 if is_active:
                     self.config_options = opts
-            if is_active:
-                await self._broadcast({"type": "config_update", "configOptions": self.config_options})
+            await self._emit_session_event(
+                session_id,
+                {"type": "config_update", "configOptions": copy.deepcopy(st.config_options or self.config_options)},
+            )
             return
 
         if kind == "available_commands_update":
             cmds = update.get("availableCommands")
             if isinstance(cmds, list):
                 self.available_commands = cmds
-            if is_active:
-                await self._broadcast({"type": "commands_update", "commands": self.available_commands})
+            await self._emit_session_event(
+                session_id,
+                {"type": "commands_update", "commands": self.available_commands},
+            )
             return
 
         if kind == "usage_update":
@@ -1041,7 +1758,7 @@ class ACPClient:
             st.usage = usage_obj
             if is_active:
                 self.usage = usage_obj
-                await self._broadcast({"type": "usage_update", "usage": self.usage})
+            await self._emit_session_event(session_id, {"type": "usage_update", "usage": usage_obj})
             return
 
         if kind == "session_info_update":
@@ -1054,8 +1771,10 @@ class ACPClient:
                 st.title = update["title"]
                 if is_active:
                     self.session_title = update["title"]
-            if is_active:
-                await self._broadcast({"type": "session_info", "title": self.session_title, "sessionId": session_id})
+            await self._emit_session_event(
+                session_id,
+                {"type": "session_info", "title": st.title, "sessionId": session_id},
+            )
             return
 
         # Timeline content events (always accumulated into per-session state,
@@ -1069,11 +1788,11 @@ class ACPClient:
                     self._awaiting_input_sessions.discard(session_id)
                 ts = None if self._loading_session_id == session_id else _utc_now_iso()
                 item_ts = self._append_text_item("user", text, state=st, timestamp=ts)
-                if should_broadcast:
+                if should_emit:
                     payload: dict[str, Any] = {"type": "user_chunk", "text": text}
                     if item_ts:
                         payload["timestamp"] = item_ts
-                    await self._broadcast(payload)
+                    await self._emit_session_event(session_id, payload)
             return
 
         if kind == "agent_thought_chunk":
@@ -1081,21 +1800,24 @@ class ACPClient:
             text = content.get("text", "") if content.get("type") == "text" else ""
             if text:
                 self._append_text_item("thought", text, state=st)
-                if should_broadcast:
-                    await self._broadcast({"type": "thought_chunk", "text": text})
+                if should_emit:
+                    await self._emit_session_event(session_id, {"type": "thought_chunk", "text": text})
             return
 
         if kind == "agent_message_chunk":
             content = update.get("content") or {}
             text = content.get("text", "") if content.get("type") == "text" else ""
             if text:
+                if session_id and session_id in self._internal_usage_buffers:
+                    self._internal_usage_buffers[session_id].append(text)
+                    return
                 ts = None if self._loading_session_id == session_id else _utc_now_iso()
                 item_ts = self._append_text_item("assistant", text, state=st, timestamp=ts)
-                if should_broadcast:
+                if should_emit:
                     payload = {"type": "assistant_chunk", "text": text}
                     if item_ts:
                         payload["timestamp"] = item_ts
-                    await self._broadcast(payload)
+                    await self._emit_session_event(session_id, payload)
             return
 
         if kind in ("tool_call", "tool_call_update"):
@@ -1103,8 +1825,8 @@ class ACPClient:
             if is_steps:
                 if step_entries:
                     compacted = self._upsert_plan(step_entries, state=st)
-                    if should_broadcast:
-                        await self._broadcast({"type": "plan_update", "entries": compacted})
+                    if should_emit:
+                        await self._emit_session_event(session_id, {"type": "plan_update", "entries": compacted})
                 return
             item = self._upsert_tool_call(update, state=st)
             tc_name = str(item.get("name") or "").lower()
@@ -1120,23 +1842,23 @@ class ACPClient:
                 if self._loading_session_id != session_id:
                     await self._broadcast_session_statuses()
             if self._loading_session_id != session_id and self._track_background_activity(st, item):
-                if is_active:
-                    await self._broadcast(
-                        {
-                            "type": "background_update",
-                            "sessionId": session_id,
-                            "backgroundActivities": list(st.background_activities.values()),
-                        }
-                    )
-            if should_broadcast:
-                await self._broadcast({"type": "tool_call", "toolCall": item})
+                await self._emit_session_event(
+                    session_id,
+                    {
+                        "type": "background_update",
+                        "sessionId": session_id,
+                        "backgroundActivities": list(st.background_activities.values()),
+                    },
+                )
+            if should_emit:
+                await self._emit_session_event(session_id, {"type": "tool_call", "toolCall": item})
             return
 
         if kind == "plan":
             entries = update.get("entries") or []
             compacted = self._upsert_plan(entries, state=st)
-            if should_broadcast:
-                await self._broadcast({"type": "plan_update", "entries": compacted})
+            if should_emit:
+                await self._emit_session_event(session_id, {"type": "plan_update", "entries": compacted})
             return
 
     def _trim_timeline(self, state: SessionState | None = None) -> None:
@@ -1301,15 +2023,28 @@ class ACPClient:
         if not self.connected or not self._proc or self._proc.returncode is not None:
             await self.start()
 
-    async def list_sessions(self) -> list[dict[str, Any]]:
+    async def list_sessions(
+        self,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> list[dict[str, Any]]:
         await self.ensure_connected()
         res = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
-        return self._enrich_sessions(res.get("sessions") or [])
+        return self._enrich_sessions(res.get("sessions") or [], user_id=user_id, is_admin=is_admin)
 
-    async def pin_session(self, session_id: str, pinned: bool) -> list[dict[str, Any]]:
+    async def pin_session(
+        self,
+        session_id: str,
+        pinned: bool,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> list[dict[str, Any]]:
         sid = (session_id or "").strip()
         if not _SESSION_ID_RE.match(sid):
             raise ValueError("Invalid session ID")
+        self.require_session_access(sid, user_id=user_id, is_admin=is_admin)
 
         meta = dict(self._session_meta.get(sid) or {})
         if pinned:
@@ -1322,14 +2057,24 @@ class ACPClient:
             self._session_meta.pop(sid, None)
         self._save_session_meta()
 
-        sessions = await self.list_sessions()
-        await self._broadcast({"type": "sessions_list", "sessions": sessions})
-        return sessions
+        await self.ensure_connected()
+        res = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
+        raw_sessions = res.get("sessions") or []
+        await self._broadcast_sessions_list(raw_sessions, target_user_id=user_id)
+        return self._enrich_sessions(raw_sessions, user_id=user_id, is_admin=is_admin)
 
-    async def rename_session(self, session_id: str, title: str) -> list[dict[str, Any]]:
+    async def rename_session(
+        self,
+        session_id: str,
+        title: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> list[dict[str, Any]]:
         sid = (session_id or "").strip()
         if not _SESSION_ID_RE.match(sid):
             raise ValueError("Invalid session ID")
+        self.require_session_access(sid, user_id=user_id, is_admin=is_admin)
 
         clean_title = " ".join((title or "").split())[:120]
         meta = dict(self._session_meta.get(sid) or {})
@@ -1343,7 +2088,10 @@ class ACPClient:
             self._session_meta.pop(sid, None)
         self._save_session_meta()
 
-        sessions = await self.list_sessions()
+        await self.ensure_connected()
+        res = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
+        raw_sessions = res.get("sessions") or []
+        sessions = self._enrich_sessions(raw_sessions, user_id=user_id, is_admin=is_admin)
         effective_title = clean_title
         if not effective_title:
             for s in sessions:
@@ -1354,15 +2102,40 @@ class ACPClient:
             self._session_states[sid].title = effective_title
         if sid == self.active_session_id and effective_title:
             self.session_title = effective_title
-            await self._broadcast({"type": "session_info", "title": effective_title, "sessionId": sid})
-        await self._broadcast({"type": "sessions_list", "sessions": sessions})
+        if effective_title:
+            await self._emit_session_event(
+                sid,
+                {"type": "session_info", "title": effective_title, "sessionId": sid},
+            )
+        await self._broadcast_sessions_list(raw_sessions, target_user_id=user_id)
         return sessions
 
-    async def new_session(self, mode_id: str | None = None) -> dict[str, Any]:
+    async def new_session(
+        self,
+        mode_id: str | None = None,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
         async with self._session_lock:
-            return await self._new_session_locked(mode_id=mode_id)
+            return await self._new_session_locked(
+                mode_id=mode_id,
+                user_id=user_id,
+                is_admin=is_admin,
+            )
 
-    async def _new_session_locked(self, mode_id: str | None = None) -> dict[str, Any]:
+    async def _new_session_locked(
+        self,
+        mode_id: str | None = None,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
+        uid = ""
+        if user_id is not None:
+            uid = user_id.strip()
+            if not uid:
+                raise PermissionError("User identity is required")
         await self.ensure_connected()
 
         # Keep any in-flight turns on previous sessions running in the background
@@ -1372,34 +2145,63 @@ class ACPClient:
             timeout=30.0,
         )
         new_sid = res.get("sessionId")
+        update_active = user_id is None
         if new_sid:
-            st = SessionState(session_id=new_sid, title="New Chat")
+            st = SessionState(session_id=new_sid, title="New Chat", owner_user_id=uid)
             self._session_states[new_sid] = st
-            self.active_session_id = new_sid
-        self.usage = {}
-        self.session_title = "New Chat"
-        self._apply_session_metadata(res, fallback_session_id=new_sid)
+            if update_active:
+                self.active_session_id = new_sid
+            if uid:
+                meta = dict(self._session_meta.get(new_sid) or {})
+                meta["ownerUserId"] = uid
+                self._session_meta[new_sid] = meta
+                self._save_session_meta()
+        if update_active:
+            self.usage = {}
+            self.session_title = "New Chat"
+        self._apply_session_metadata(res, fallback_session_id=new_sid, update_active=update_active)
         self._prune_session_states()
 
+        st_modes = (
+            self._session_states[new_sid].modes
+            if new_sid and new_sid in self._session_states and self._session_states[new_sid].modes
+            else self.modes
+        )
         desired_mode = mode_id or self.default_mode
-        if desired_mode and desired_mode != self.modes.get("currentModeId"):
-            avail = {m.get("id") for m in self.modes.get("availableModes", [])}
+        if new_sid and desired_mode and desired_mode != st_modes.get("currentModeId"):
+            avail = {m.get("id") for m in st_modes.get("availableModes", [])}
             if desired_mode in avail:
                 try:
-                    await self.set_mode(desired_mode)
+                    await self.set_mode(
+                        desired_mode,
+                        session_id=new_sid,
+                        user_id=user_id,
+                        is_admin=is_admin,
+                    )
                 except Exception:
                     logger.warning("Failed to apply default mode %s", desired_mode)
 
-        await self._apply_default_model()
+        await self._apply_default_model(
+            session_id=new_sid,
+            user_id=user_id,
+            is_admin=is_admin,
+        )
 
-        snap = self.snapshot()
-        await self._broadcast({"type": "state_sync", "state": snap})
+        snap = self.snapshot(session_id=new_sid, user_id=user_id, is_admin=is_admin)
+        await self._broadcast({"type": "state_sync", "state": snap}, legacy_only=bool(uid))
         return snap
 
-    async def delete_session(self, session_id: str) -> list[dict[str, Any]]:
+    async def delete_session(
+        self,
+        session_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> list[dict[str, Any]]:
         sid = (session_id or "").strip()
         if not _SESSION_ID_RE.match(sid):
             raise ValueError("Invalid session ID")
+        self.require_session_access(sid, user_id=user_id, is_admin=is_admin)
 
         async with self._session_lock:
             await self.ensure_connected()
@@ -1461,6 +2263,16 @@ class ACPClient:
 
             self._purge_orphan_session_artifacts(sid)
 
+            # Clean up any unpromoted /btw forks spawned from this deleted parent session
+            parent_btws = self._btw_history.pop(sid, [])
+            for btw in parent_btws:
+                if not btw.promoted:
+                    self._btw_by_fork.pop(btw.fork_session_id, None)
+                    task = self._btw_tasks.pop(btw.btw_id, None)
+                    if task and not task.done():
+                        task.cancel()
+                    asyncio.create_task(self._purge_btw_fork(btw.fork_session_id))
+
             res_list = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
             raw_sessions = res_list.get("sessions") or []
 
@@ -1468,9 +2280,14 @@ class ACPClient:
             if any(s.get("sessionId") == sid for s in raw_sessions) and not self.has_any_running:
                 prev_active = self.active_session_id
                 prev_title = self.session_title
+                prev_owner = self.session_owner(prev_active) if prev_active else ""
                 await self.restart()
                 if prev_active and prev_active != sid:
-                    st = SessionState(session_id=prev_active, title=prev_title or "Conversation")
+                    st = SessionState(
+                        session_id=prev_active,
+                        title=prev_title or "Conversation",
+                        owner_user_id=prev_owner,
+                    )
                     self._session_states[prev_active] = st
                     self.active_session_id = prev_active
                     try:
@@ -1485,7 +2302,7 @@ class ACPClient:
                         self._apply_session_metadata(res, fallback_session_id=prev_active)
                     finally:
                         self._loading_session_id = None
-                    await self._broadcast({"type": "state_sync", "state": self.snapshot()})
+                    await self._broadcast({"type": "state_sync", "state": self.snapshot()}, legacy_only=True)
                 res_list = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
                 raw_sessions = res_list.get("sessions") or []
 
@@ -1498,19 +2315,28 @@ class ACPClient:
                 self._session_meta.pop(sid, None)
                 self._save_session_meta()
 
-            sessions = self._enrich_sessions(raw_sessions)
+            sessions = self._enrich_sessions(raw_sessions, user_id=user_id, is_admin=is_admin)
 
-            if deleting_active and not self.active_session_id:
+            if deleting_active and not self.active_session_id and user_id is None:
                 await self._new_session_locked()
 
-            await self._broadcast({"type": "sessions_list", "sessions": sessions})
+            await self._broadcast_sessions_list(raw_sessions, target_user_id=user_id)
             return sessions
 
-    async def load_session(self, session_id: str, title: str | None = None) -> dict[str, Any]:
+    async def load_session(
+        self,
+        session_id: str,
+        title: str | None = None,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
         sid = (session_id or "").strip()
         if not _SESSION_ID_RE.match(sid):
             raise ValueError("Invalid session ID")
+        self.require_session_access(sid, user_id=user_id, is_admin=is_admin)
         session_id = sid
+        update_active = user_id is None
         async with self._session_lock:
             await self.ensure_connected()
             self._unread_sessions.discard(session_id)
@@ -1520,31 +2346,40 @@ class ACPClient:
             # because `agy acp`'s `session/load` triggers ForceStopCascadeTree on active runs.
             existing = self._session_states.get(session_id)
             custom_title = self._custom_title(session_id)
+            owner_uid = self.session_owner(session_id)
             if existing is not None:
                 existing.last_accessed = time.time()
+                if owner_uid and not existing.owner_user_id:
+                    existing.owner_user_id = owner_uid
                 if custom_title:
                     existing.title = custom_title
                 elif title and existing.title in ("", "New Chat", "Conversation"):
                     existing.title = title
-                self.active_session_id = session_id
-                self.session_title = existing.title or title or "Conversation"
-                self.usage = existing.usage
-                if existing.modes:
-                    self.modes = existing.modes
-                if existing.models:
-                    self.models = existing.models
-                if existing.config_options:
-                    self.config_options = existing.config_options
+                if update_active:
+                    self.active_session_id = session_id
+                    self.session_title = existing.title or title or "Conversation"
+                    self.usage = existing.usage
+                    if existing.modes:
+                        self.modes = existing.modes
+                    if existing.models:
+                        self.models = existing.models
+                    if existing.config_options:
+                        self.config_options = existing.config_options
                 self._prune_session_states()
-                snap = self.snapshot()
-                await self._broadcast({"type": "state_sync", "state": snap})
+                snap = self.snapshot(session_id=session_id, user_id=user_id, is_admin=is_admin)
+                await self._broadcast({"type": "state_sync", "state": snap}, legacy_only=(user_id is not None))
                 return snap
 
-            st = SessionState(session_id=session_id, title=custom_title or title or "Conversation")
+            st = SessionState(
+                session_id=session_id,
+                title=custom_title or title or "Conversation",
+                owner_user_id=owner_uid,
+            )
             self._session_states[session_id] = st
-            self.active_session_id = session_id
-            self.session_title = st.title
-            self.usage = {}
+            if update_active:
+                self.active_session_id = session_id
+                self.session_title = st.title
+                self.usage = {}
             self._loading_session_id = session_id
             try:
                 res = await self._request(
@@ -1552,7 +2387,11 @@ class ACPClient:
                     {"sessionId": session_id, "cwd": self.cwd, "mcpServers": []},
                     timeout=90.0,
                 )
-                self._apply_session_metadata(res, fallback_session_id=session_id)
+                self._apply_session_metadata(
+                    res,
+                    fallback_session_id=session_id,
+                    update_active=update_active,
+                )
                 _artifacts.backfill_timeline_timestamps(session_id, st.timeline, env=self.env)
             except Exception:
                 self._session_states.pop(session_id, None)
@@ -1561,28 +2400,33 @@ class ACPClient:
                 self._loading_session_id = None
 
             self._prune_session_states()
-            snap = self.snapshot()
-            await self._broadcast({"type": "state_sync", "state": snap})
+            snap = self.snapshot(session_id=session_id, user_id=user_id, is_admin=is_admin)
+            await self._broadcast({"type": "state_sync", "state": snap}, legacy_only=(user_id is not None))
             return snap
 
     def _apply_session_metadata(
         self,
         res: dict[str, Any],
         fallback_session_id: str | None = None,
+        update_active: bool = True,
     ) -> None:
         sid = res.get("sessionId") or fallback_session_id
-        self.active_session_id = sid
+        if update_active:
+            self.active_session_id = sid
         st = self._session_states.get(sid) if sid else None
         if "modes" in res and isinstance(res["modes"], dict):
-            self.modes = res["modes"]
+            if update_active or not self.modes:
+                self.modes = res["modes"]
             if st is not None:
                 st.modes = res["modes"]
         if "models" in res and isinstance(res["models"], dict):
-            self.models = res["models"]
+            if update_active or not self.models:
+                self.models = res["models"]
             if st is not None:
                 st.models = res["models"]
         if "configOptions" in res and isinstance(res["configOptions"], list):
-            self.config_options = res["configOptions"]
+            if update_active or not self.config_options:
+                self.config_options = res["configOptions"]
             if st is not None:
                 st.config_options = res["configOptions"]
 
@@ -1600,15 +2444,26 @@ class ACPClient:
         if update_active and isinstance(self.config_options, list):
             _patch(self.config_options)
         st = state_obj or (self._session_states.get(self.active_session_id) if self.active_session_id else None)
-        if st is not None and isinstance(st.config_options, list):
-            if update_active:
-                st.modes["currentModeId"] = mode_id
-            _patch(st.config_options)
+        if st is not None:
+            st.modes["currentModeId"] = mode_id
+            if isinstance(st.config_options, list):
+                _patch(st.config_options)
 
-    async def set_mode(self, mode_id: str) -> dict[str, Any]:
+    async def set_mode(
+        self,
+        mode_id: str,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
         await self.ensure_connected()
-        if not self.active_session_id:
+        target_sid = session_id if user_id is not None else (session_id or self.active_session_id)
+        if not target_sid:
             raise RuntimeError("No active session")
+        self.require_session_access(target_sid, user_id=user_id, is_admin=is_admin)
+        st = self._state_for(target_sid)
+        is_active = target_sid == self.active_session_id
 
         if mode_id == "turbo":
             if not self.allow_turbo:
@@ -1618,105 +2473,158 @@ class ACPClient:
             if self._turbo_active:
                 res = await self._request(
                     "session/set_mode",
-                    {"sessionId": self.active_session_id, "modeId": "default"},
+                    {"sessionId": target_sid, "modeId": "default"},
                     timeout=15.0,
                 )
-                self.modes["currentModeId"] = "default"
-                self._sync_mode_config_option("default")
-                await self._broadcast(
-                    {"type": "mode_update", "currentModeId": "default", "modes": self.modes, "turboMode": True}
+                if is_active:
+                    self.modes["currentModeId"] = "default"
+                self._sync_mode_config_option("default", state_obj=st, update_active=is_active)
+                modes_payload = copy.deepcopy(st.modes) if st.modes else copy.deepcopy(self.modes)
+                await self._emit_session_event(
+                    target_sid,
+                    {"type": "mode_update", "currentModeId": "default", "modes": modes_payload, "turboMode": True},
                 )
                 return res
 
             if self.has_any_running:
                 raise RuntimeError("Wait for running conversations to finish before enabling Turbo mode.")
-            prev_sid = self.active_session_id
-            prev_title = self.session_title
+            prev_title = st.title or self.session_title
             self._turbo_active = True
             self.command = self._build_command()
             await self.restart()
-            if prev_sid:
-                await self.load_session(prev_sid, title=prev_title)
+            if target_sid:
+                await self.load_session(target_sid, title=prev_title, user_id=user_id, is_admin=is_admin)
             else:
-                await self.new_session()
+                await self.new_session(user_id=user_id, is_admin=is_admin)
             return {"turboMode": True}
 
         # Switching out of Turbo into Default or Accept Edits requires restarting ACP without the flag
         if self._turbo_active and mode_id != "plan":
             if self.has_any_running:
                 raise RuntimeError("Wait for running conversations to finish before disabling Turbo mode.")
-            prev_sid = self.active_session_id
-            prev_title = self.session_title
+            prev_title = st.title or self.session_title
             self._turbo_active = False
             self.command = self._build_command()
             await self.restart()
-            if prev_sid:
-                await self.load_session(prev_sid, title=prev_title)
+            if target_sid:
+                await self.load_session(target_sid, title=prev_title, user_id=user_id, is_admin=is_admin)
             else:
-                await self.new_session()
-            if mode_id != "default" and self.active_session_id:
+                await self.new_session(user_id=user_id, is_admin=is_admin)
+            st = self._state_for(target_sid)
+            is_active = target_sid == self.active_session_id
+            if mode_id != "default" and target_sid:
                 res = await self._request(
                     "session/set_mode",
-                    {"sessionId": self.active_session_id, "modeId": mode_id},
+                    {"sessionId": target_sid, "modeId": mode_id},
                     timeout=15.0,
                 )
-                self.modes["currentModeId"] = mode_id
-                self._sync_mode_config_option(mode_id)
-                await self._broadcast(
-                    {"type": "mode_update", "currentModeId": mode_id, "modes": self.modes, "turboMode": False}
+                if is_active:
+                    self.modes["currentModeId"] = mode_id
+                self._sync_mode_config_option(mode_id, state_obj=st, update_active=is_active)
+                modes_payload = copy.deepcopy(st.modes) if st.modes else copy.deepcopy(self.modes)
+                await self._emit_session_event(
+                    target_sid,
+                    {"type": "mode_update", "currentModeId": mode_id, "modes": modes_payload, "turboMode": False},
                 )
                 return res
             return {"turboMode": False}
 
         res = await self._request(
             "session/set_mode",
-            {"sessionId": self.active_session_id, "modeId": mode_id},
+            {"sessionId": target_sid, "modeId": mode_id},
             timeout=15.0,
         )
-        self.modes["currentModeId"] = mode_id
-        self._sync_mode_config_option(mode_id)
-        await self._broadcast(
-            {"type": "mode_update", "currentModeId": mode_id, "modes": self.modes, "turboMode": self._turbo_active}
+        if is_active:
+            self.modes["currentModeId"] = mode_id
+        self._sync_mode_config_option(mode_id, state_obj=st, update_active=is_active)
+        modes_payload = copy.deepcopy(st.modes) if st.modes else copy.deepcopy(self.modes)
+        await self._emit_session_event(
+            target_sid,
+            {"type": "mode_update", "currentModeId": mode_id, "modes": modes_payload, "turboMode": self._turbo_active},
         )
         return res
 
-    async def set_config_option(self, config_id: str, value: str) -> dict[str, Any]:
+    async def set_config_option(
+        self,
+        config_id: str,
+        value: str,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
         await self.ensure_connected()
-        if not self.active_session_id:
+        target_sid = session_id if user_id is not None else (session_id or self.active_session_id)
+        if not target_sid:
             raise RuntimeError("No active session")
+        self.require_session_access(target_sid, user_id=user_id, is_admin=is_admin)
         res = await self._request(
             "session/set_config_option",
-            {"sessionId": self.active_session_id, "configId": config_id, "value": value},
+            {"sessionId": target_sid, "configId": config_id, "value": value},
             timeout=15.0,
         )
         opts = res.get("configOptions")
         if isinstance(opts, list):
-            self.config_options = opts
-            st = self._session_states.get(self.active_session_id) if self.active_session_id else None
+            if target_sid == self.active_session_id or user_id is None:
+                self.config_options = opts
+            st = self._session_states.get(target_sid)
             if st is not None:
                 st.config_options = opts
-            await self._broadcast({"type": "config_update", "configOptions": self.config_options})
+            await self._emit_session_event(
+                target_sid,
+                {"type": "config_update", "configOptions": copy.deepcopy(opts)},
+            )
         return res
 
     async def send_prompt(
         self,
         text: str,
         images: list[dict[str, str]] | None = None,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = True,
     ) -> dict[str, Any]:
         await self.ensure_connected()
-        if not self.active_session_id:
-            await self.new_session()
+        if user_id is not None:
+            if session_id:
+                self.require_session_access(session_id, user_id=user_id, is_admin=is_admin)
+                sid = session_id
+            else:
+                created = await self.new_session(user_id=user_id, is_admin=is_admin)
+                sid = created.get("sessionId")
+        else:
+            if session_id:
+                sid = session_id
+            else:
+                if not self.active_session_id:
+                    await self.new_session()
+                sid = self.active_session_id
 
-        sid = self.active_session_id
-        assert sid is not None
+        if not sid:
+            raise RuntimeError("No active session")
         clean_images = [img for img in (images or []) if img.get("data")]
         if not text and not clean_images:
-            return {"queued": False}
+            return {"queued": False, "sessionId": sid}
 
         st = self._session_states.setdefault(
-            sid, SessionState(session_id=sid, title=self.session_title or "New Chat")
+            sid,
+            SessionState(
+                session_id=sid,
+                title=self.session_title or "New Chat",
+                owner_user_id=self.session_owner(sid) or (user_id or ""),
+            ),
         )
         st.last_accessed = time.time()
+
+        # If an internal `/usage` probe is mid-flight on this session (~0.5s), wait for it
+        # to finish so we never send overlapping `session/prompt` RPCs on the same sessionId.
+        probe_ev = self._internal_usage_events.get(sid)
+        if probe_ev is not None:
+            try:
+                await asyncio.wait_for(probe_ev.wait(), timeout=12.0)
+            except asyncio.TimeoutError:
+                pass
 
         # If this session is already processing a turn, queue the follow-up message
         if sid in self._running_tasks:
@@ -1727,20 +2635,28 @@ class ACPClient:
             }
             st.queued_prompts.append(entry)
             serialized = self._serialize_queue(st)
-            if sid == self.active_session_id:
-                await self._broadcast({"type": "queue_update", "sessionId": sid, "queuedPrompts": serialized})
-            return {"queued": True, "id": entry["id"], "queuedPrompts": serialized}
+            await self._emit_session_event(
+                sid,
+                {"type": "queue_update", "sessionId": sid, "queuedPrompts": serialized},
+            )
+            return {"queued": True, "id": entry["id"], "queuedPrompts": serialized, "sessionId": sid}
 
         await self._start_turn_for_session(sid, text, clean_images)
-        return {"queued": False}
+        return {"queued": False, "sessionId": sid}
 
     async def remove_queued_prompt(
         self,
         item_id: str | None = None,
         session_id: str | None = None,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
     ) -> list[dict[str, Any]]:
-        target_sid = session_id or self.active_session_id
-        if not target_sid or target_sid not in self._session_states:
+        target_sid = session_id if user_id is not None else (session_id or self.active_session_id)
+        if not target_sid:
+            return []
+        self.require_session_access(target_sid, user_id=user_id, is_admin=is_admin)
+        if target_sid not in self._session_states:
             return []
         st = self._session_states[target_sid]
         if item_id:
@@ -1748,8 +2664,10 @@ class ACPClient:
         else:
             st.queued_prompts.clear()
         serialized = self._serialize_queue(st)
-        if target_sid == self.active_session_id:
-            await self._broadcast({"type": "queue_update", "sessionId": target_sid, "queuedPrompts": serialized})
+        await self._emit_session_event(
+            target_sid,
+            {"type": "queue_update", "sessionId": target_sid, "queuedPrompts": serialized},
+        )
         return serialized
 
     async def _start_turn_for_session(
@@ -1770,7 +2688,12 @@ class ACPClient:
             return
 
         st = self._session_states.setdefault(
-            sid, SessionState(session_id=sid, title=self.session_title or "New Chat")
+            sid,
+            SessionState(
+                session_id=sid,
+                title=self.session_title or "New Chat",
+                owner_user_id=self.session_owner(sid),
+            ),
         )
         st.last_accessed = time.time()
         self._mark_asks_answered(st)
@@ -1802,14 +2725,14 @@ class ACPClient:
                 # Automatically dispatch next queued prompt if turn completed normally
                 if stop_reason != "cancelled" and st.queued_prompts and self.connected:
                     next_q = st.queued_prompts.pop(0)
-                    if sid == self.active_session_id:
-                        await self._broadcast(
-                            {
-                                "type": "queue_update",
-                                "sessionId": sid,
-                                "queuedPrompts": self._serialize_queue(st),
-                            }
-                        )
+                    await self._emit_session_event(
+                        sid,
+                        {
+                            "type": "queue_update",
+                            "sessionId": sid,
+                            "queuedPrompts": self._serialize_queue(st),
+                        },
+                    )
                     await self._start_turn_for_session(
                         sid,
                         str(next_q.get("text") or ""),
@@ -1817,34 +2740,38 @@ class ACPClient:
                     )
                     return
 
-                if sid != self.active_session_id and sid not in self._awaiting_input_sessions:
+                if not self._is_session_viewed(sid) and sid not in self._awaiting_input_sessions:
                     self._unread_sessions.add(sid)
                 await self._broadcast_session_statuses()
-                if sid == self.active_session_id:
-                    await self._broadcast(
-                        {"type": "background_update", "sessionId": sid, "backgroundActivities": []}
-                    )
-                    await self._broadcast(
-                        {
-                            "type": "turn_end",
-                            "sessionId": sid,
-                            "stopReason": stop_reason,
-                            "usage": res.get("usage"),
-                        }
-                    )
+                await self._emit_session_event(
+                    sid,
+                    {"type": "background_update", "sessionId": sid, "backgroundActivities": []},
+                )
+                await self._emit_session_event(
+                    sid,
+                    {
+                        "type": "turn_end",
+                        "sessionId": sid,
+                        "stopReason": stop_reason,
+                        "usage": res.get("usage"),
+                    },
+                )
             except asyncio.CancelledError:
                 self._running_tasks.pop(sid, None)
                 st.background_activities.clear()
                 await self._broadcast_session_statuses()
-                if sid == self.active_session_id:
-                    await self._broadcast(
-                        {"type": "background_update", "sessionId": sid, "backgroundActivities": []}
-                    )
-                    await self._broadcast({"type": "turn_end", "sessionId": sid, "stopReason": "cancelled"})
+                await self._emit_session_event(
+                    sid,
+                    {"type": "background_update", "sessionId": sid, "backgroundActivities": []},
+                )
+                await self._emit_session_event(
+                    sid,
+                    {"type": "turn_end", "sessionId": sid, "stopReason": "cancelled"},
+                )
             except Exception as exc:
                 self._running_tasks.pop(sid, None)
                 st.background_activities.clear()
-                if sid != self.active_session_id:
+                if not self._is_session_viewed(sid):
                     self._unread_sessions.add(sid)
                 await self._broadcast_session_statuses()
                 err_text = str(exc)
@@ -1852,27 +2779,41 @@ class ACPClient:
                 if self.auth_required or "auth" in err_text.lower() or "sign in" in err_text.lower():
                     self.auth_required = True
                     await self._broadcast({"type": "auth_required", "message": err_text})
-                if sid == self.active_session_id:
-                    await self._broadcast(
-                        {"type": "background_update", "sessionId": sid, "backgroundActivities": []}
-                    )
-                    await self._broadcast({"type": "turn_error", "sessionId": sid, "error": err_text})
+                await self._emit_session_event(
+                    sid,
+                    {"type": "background_update", "sessionId": sid, "backgroundActivities": []},
+                )
+                await self._emit_session_event(
+                    sid,
+                    {"type": "turn_error", "sessionId": sid, "error": err_text},
+                )
 
         task = asyncio.create_task(_run_turn(), name=f"acp-prompt-{sid[:8]}")
         self._running_tasks[sid] = task
-        if sid == self.active_session_id:
-            await self._broadcast({"type": "turn_start", "sessionId": sid, "userItem": user_item})
+        await self._emit_session_event(sid, {"type": "turn_start", "sessionId": sid, "userItem": user_item})
         await self._broadcast_session_statuses()
 
-    async def cancel_turn(self, session_id: str | None = None) -> None:
-        target_sid = session_id or self.active_session_id
+    async def cancel_turn(
+        self,
+        session_id: str | None = None,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> None:
+        target_sid = session_id if user_id is not None else (session_id or self.active_session_id)
         if not target_sid or not self.connected:
             return
+        self.require_session_access(target_sid, user_id=user_id, is_admin=is_admin)
         # Cancel any pending permissions for this session so the turn can unwind immediately
         for req_id, perm in list(self._pending_permissions.items()):
-            if perm.session_id == target_sid or not perm.session_id:
+            if perm.session_id == target_sid or (not perm.session_id and user_id is None):
                 try:
-                    await self.respond_permission(req_id, cancelled=True)
+                    await self.respond_permission(
+                        req_id,
+                        cancelled=True,
+                        user_id=user_id if perm.session_id else None,
+                        is_admin=is_admin,
+                    )
                 except Exception:
                     pass
         try:
@@ -1880,13 +2821,263 @@ class ACPClient:
         except Exception:
             logger.exception("Failed sending session/cancel")
 
+    # ------------------------------------------------------------------
+    # Side Questions (/btw) via native ACP session/fork
+    # ------------------------------------------------------------------
+
+    def _find_btw(self, btw_id: str) -> BtwItem | None:
+        target = (btw_id or "").strip()
+        if not target:
+            return None
+        for items in self._btw_history.values():
+            for item in items:
+                if item.btw_id == target:
+                    return item
+        return None
+
+    async def _close_fork_quietly(self, fork_sid: str) -> None:
+        if not self.connected or not fork_sid:
+            return
+        try:
+            await self._request("session/close", {"sessionId": fork_sid}, timeout=5.0)
+        except Exception as exc:
+            logger.debug("session/close for /btw fork %s ignored: %s", fork_sid, exc)
+
+    async def _purge_btw_fork(self, fork_sid: str) -> None:
+        """Best-effort background cleanup for evicted/discarded unpromoted /btw forks."""
+        sid = (fork_sid or "").strip()
+        if not _SESSION_ID_RE.match(sid):
+            return
+        await self._close_fork_quietly(sid)
+        if sid in self._session_meta:
+            self._session_meta[sid]["deleted"] = True
+            self._session_meta[sid]["btwHidden"] = True
+            self._save_session_meta()
+        cmd = [*self._default_clean_command(), sid]
+        proc_env = os.environ.copy()
+        if self.env:
+            proc_env.update(self.env)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=proc_env,
+            )
+            await asyncio.wait_for(proc.communicate(), timeout=20.0)
+        except Exception as exc:
+            logger.debug("Cleanup of /btw fork %s ignored: %s", sid, exc)
+        self._purge_orphan_session_artifacts(sid)
+
+    async def start_btw(
+        self,
+        question: str,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
+        """Run a read-only `/btw` side question in a parallel fork of the active conversation."""
+        clean_q = (question or "").strip()
+        if not clean_q:
+            raise ValueError("Please include a question after /btw (e.g. /btw where is X defined?)")
+
+        await self.ensure_connected()
+        if user_id is not None:
+            if session_id:
+                self.require_session_access(session_id, user_id=user_id, is_admin=is_admin)
+                parent_sid = session_id
+            else:
+                created = await self.new_session(user_id=user_id, is_admin=is_admin)
+                parent_sid = created.get("sessionId")
+        else:
+            if session_id:
+                parent_sid = session_id
+            else:
+                if not self.active_session_id:
+                    await self.new_session()
+                parent_sid = self.active_session_id
+        if not parent_sid:
+            raise RuntimeError("No active session")
+
+        existing_items = self._btw_history.setdefault(parent_sid, [])
+        if any(b.status == "running" for b in existing_items):
+            raise RuntimeError("A /btw side question is already running. Stop it or wait for it to finish.")
+
+        try:
+            fork_res = await self._request(
+                "session/fork",
+                {"sessionId": parent_sid, "cwd": self.cwd, "mcpServers": []},
+                timeout=15.0,
+            )
+        except Exception as exc:
+            msg = str(exc)
+            if "not supported" in msg.lower() or "method not found" in msg.lower() or "-32601" in msg:
+                raise RuntimeError("Your agy CLI version does not support /btw (requires agy 1.5.23+).") from exc
+            raise RuntimeError(f"Could not fork conversation for /btw: {msg}") from exc
+
+        fork_sid = str(fork_res.get("sessionId") or "").strip()
+        if not fork_sid:
+            raise RuntimeError("ACP session/fork did not return a sessionId")
+
+        # Keep ephemeral /btw forks hidden from the Conversations sidebar unless promoted
+        meta = self._session_meta.setdefault(fork_sid, {})
+        meta["btwHidden"] = True
+        owner_uid = self.session_owner(parent_sid) or (user_id.strip() if user_id is not None else "")
+        if owner_uid:
+            meta["ownerUserId"] = owner_uid
+        self._save_session_meta()
+
+        item = BtwItem(
+            btw_id=str(uuid.uuid4()),
+            parent_session_id=parent_sid,
+            fork_session_id=fork_sid,
+            question=clean_q,
+        )
+        self._btw_by_fork[fork_sid] = item
+        existing_items.append(item)
+
+        # Bound per-session /btw history and clean up oldest unpromoted forks
+        while len(existing_items) > MAX_BTW_PER_SESSION:
+            evicted = existing_items.pop(0)
+            if not evicted.promoted:
+                self._btw_by_fork.pop(evicted.fork_session_id, None)
+                asyncio.create_task(self._purge_btw_fork(evicted.fork_session_id))
+
+        async def _run_btw() -> None:
+            try:
+                res = await self._request(
+                    "session/prompt",
+                    {
+                        "sessionId": fork_sid,
+                        "prompt": [{"type": "text", "text": _BTW_PROMPT_PREFIX + clean_q}],
+                    },
+                    timeout=None,
+                )
+                stop_reason = str(res.get("stopReason") or "end_turn")
+                if item.status == "running":
+                    item.status = "cancelled" if stop_reason == "cancelled" else "done"
+            except asyncio.CancelledError:
+                if item.status == "running":
+                    item.status = "cancelled"
+            except Exception as exc:
+                logger.warning("/btw %s failed: %s", item.btw_id[:8], exc)
+                item.status = "error"
+                item.error = str(exc)
+            finally:
+                self._btw_tasks.pop(item.btw_id, None)
+                await self._close_fork_quietly(fork_sid)
+                await self._emit_session_event(
+                    item.parent_session_id,
+                    {
+                        "type": "btw_end",
+                        "parentSessionId": item.parent_session_id,
+                        "item": item.to_dict(),
+                    },
+                )
+
+        task = asyncio.create_task(_run_btw(), name=f"acp-btw-{item.btw_id[:8]}")
+        self._btw_tasks[item.btw_id] = task
+
+        await self._emit_session_event(
+            parent_sid,
+            {
+                "type": "btw_start",
+                "parentSessionId": parent_sid,
+                "item": item.to_dict(),
+            },
+        )
+        return item.to_dict()
+
+    async def cancel_btw(
+        self,
+        btw_id: str | None = None,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> bool:
+        """Cancel a running `/btw` side question without affecting the main conversation."""
+        target: BtwItem | None = None
+        if btw_id:
+            target = self._find_btw(btw_id)
+            if target is not None:
+                self.require_session_access(
+                    target.parent_session_id,
+                    user_id=user_id,
+                    is_admin=is_admin,
+                )
+        else:
+            lookup_sid = session_id if user_id is not None else (session_id or self.active_session_id)
+            if lookup_sid:
+                self.require_session_access(lookup_sid, user_id=user_id, is_admin=is_admin)
+                for b in reversed(self._btw_history.get(lookup_sid, [])):
+                    if b.status == "running":
+                        target = b
+                        break
+        if target is None or target.status != "running":
+            return False
+
+        target.status = "cancelled"
+        if self.connected and target.fork_session_id:
+            try:
+                await self._notify("session/cancel", {"sessionId": target.fork_session_id})
+            except Exception as exc:
+                logger.debug("session/cancel for /btw fork ignored: %s", exc)
+        return True
+
+    async def promote_btw(
+        self,
+        btw_id: str,
+        *,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
+        """Promote a completed `/btw` fork into a regular conversation and switch to it."""
+        item = self._find_btw(btw_id)
+        if item is None:
+            raise ValueError("Side question not found")
+        self.require_session_access(item.parent_session_id, user_id=user_id, is_admin=is_admin)
+        if item.status == "running":
+            raise RuntimeError("Wait for /btw to finish (or stop it) before continuing as a chat.")
+
+        fork_sid = item.fork_session_id
+        title = item.question.splitlines()[0].strip()[:64] or "Side Question"
+        item.promoted = True
+        self._btw_by_fork.pop(fork_sid, None)
+
+        meta = self._session_meta.setdefault(fork_sid, {})
+        meta.pop("btwHidden", None)
+        meta.pop("deleted", None)
+        owner_uid = self.session_owner(item.parent_session_id) or (user_id.strip() if user_id is not None else "")
+        if owner_uid:
+            meta["ownerUserId"] = owner_uid
+        if not meta.get("title"):
+            meta["title"] = title
+        self._save_session_meta()
+
+        snap = await self.load_session(
+            fork_sid,
+            title=meta.get("title") or title,
+            user_id=user_id,
+            is_admin=is_admin,
+        )
+        res_list = await self._request("session/list", {"cwd": self.cwd}, timeout=20.0)
+        raw_sessions = res_list.get("sessions") or []
+        await self._broadcast_sessions_list(raw_sessions, target_user_id=user_id)
+        sessions = self._enrich_sessions(raw_sessions, user_id=user_id, is_admin=is_admin)
+        return {"sessionId": fork_sid, "snapshot": snap, "sessions": sessions}
+
     def _window_timeline(
         self,
         end_index: int | None = None,
         max_items: int = INITIAL_SYNC_MAX_ITEMS,
         max_bytes: int = INITIAL_SYNC_MAX_BYTES,
+        *,
+        state: SessionState | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
-        total = len(self.timeline)
+        tl = state.timeline if state is not None else self.timeline
+        total = len(tl)
         end = total if end_index is None else max(0, min(end_index, total))
         if end == 0:
             return [], 0
@@ -1896,7 +3087,7 @@ class ACPClient:
         start = end
 
         while start > 0 and len(selected) < max_items:
-            item = self.timeline[start - 1]
+            item = tl[start - 1]
             item_bytes = len(json.dumps(item, separators=(",", ":"), ensure_ascii=False).encode("utf-8"))
             if selected and used_bytes + item_bytes > max_bytes:
                 break
@@ -1907,45 +3098,117 @@ class ACPClient:
         selected.reverse()
         return selected, start
 
-    def get_older_history(self, before_offset: int) -> dict[str, Any]:
+    def get_older_history(
+        self,
+        before_offset: int,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
+        target_sid = session_id if user_id is not None else (session_id or self.active_session_id)
+        if target_sid:
+            self.require_session_access(target_sid, user_id=user_id, is_admin=is_admin)
+            st = self._state_for(target_sid)
+        elif user_id is not None:
+            return {"items": [], "timelineOffset": 0, "timelineTotal": 0}
+        else:
+            st = self._active_state()
         items, new_offset = self._window_timeline(
             end_index=before_offset,
             max_items=HISTORY_PAGE_MAX_ITEMS,
             max_bytes=HISTORY_PAGE_MAX_BYTES,
+            state=st,
         )
         return {
             "items": items,
             "timelineOffset": new_offset,
-            "timelineTotal": len(self.timeline),
+            "timelineTotal": len(st.timeline),
         }
 
-    def snapshot(self) -> dict[str, Any]:
-        window, offset = self._window_timeline()
+    def snapshot(
+        self,
+        *,
+        session_id: str | None = None,
+        user_id: str | None = None,
+        is_admin: bool = True,
+    ) -> dict[str, Any]:
+        if user_id is not None:
+            target_sid = (
+                session_id
+                if session_id and self.can_access_session(session_id, user_id=user_id, is_admin=is_admin)
+                else None
+            )
+            st = self._state_for(target_sid) if target_sid else SessionState(session_id="", title="New Chat")
+            window, offset = self._window_timeline(state=st)
+            modes_obj = st.modes or self.modes
+            models_obj = st.models or self.models
+            config_opts = st.config_options or self.config_options
+            return {
+                "connected": self.connected,
+                "agentInfo": self.agent_info,
+                "workingDir": self.cwd,
+                "sessionId": target_sid,
+                "title": st.title if target_sid else "New Chat",
+                "modes": copy.deepcopy(modes_obj),
+                "allowTurbo": self.allow_turbo,
+                "turboMode": self._turbo_active,
+                "models": copy.deepcopy(models_obj),
+                "configOptions": copy.deepcopy(config_opts),
+                "availableCommands": self.available_commands,
+                "usage": copy.deepcopy(st.usage) if target_sid else {},
+                "isRunning": bool(target_sid and target_sid in self._running_tasks),
+                **self._session_status_payload(user_id=user_id, is_admin=is_admin),
+                "authRequired": self.auth_required,
+                "lastError": self.last_error,
+                "timeline": window,
+                "timelineOffset": offset,
+                "timelineTotal": len(st.timeline),
+                "queuedPrompts": self._serialize_queue(st) if target_sid else [],
+                "backgroundActivities": list(st.background_activities.values()) if target_sid else [],
+                "btwItems": [
+                    b.to_dict()
+                    for b in self._btw_history.get(target_sid, [])
+                ] if target_sid else [],
+                "pendingPermissions": [
+                    p.to_dict()
+                    for p in self._pending_permissions.values()
+                    if target_sid and p.session_id == target_sid
+                ],
+            }
+
+        target_sid = session_id or self.active_session_id
+        st = self._state_for(target_sid) if session_id else self._active_state()
+        window, offset = self._window_timeline(state=st)
         return {
             "connected": self.connected,
             "agentInfo": self.agent_info,
             "workingDir": self.cwd,
-            "sessionId": self.active_session_id,
-            "title": self.session_title,
-            "modes": self.modes,
+            "sessionId": target_sid,
+            "title": st.title if session_id else self.session_title,
+            "modes": st.modes or self.modes,
             "allowTurbo": self.allow_turbo,
             "turboMode": self._turbo_active,
-            "models": self.models,
-            "configOptions": self.config_options,
+            "models": st.models or self.models,
+            "configOptions": st.config_options or self.config_options,
             "availableCommands": self.available_commands,
-            "usage": self.usage,
-            "isRunning": self.is_running,
+            "usage": st.usage if session_id else self.usage,
+            "isRunning": (target_sid in self._running_tasks) if target_sid else False,
             **self._session_status_payload(),
             "authRequired": self.auth_required,
             "lastError": self.last_error,
             "timeline": window,
             "timelineOffset": offset,
-            "timelineTotal": len(self.timeline),
-            "queuedPrompts": self._serialize_queue(self._active_state()),
-            "backgroundActivities": list(self._active_state().background_activities.values()),
+            "timelineTotal": len(st.timeline),
+            "queuedPrompts": self._serialize_queue(st),
+            "backgroundActivities": list(st.background_activities.values()),
+            "btwItems": [
+                b.to_dict()
+                for b in self._btw_history.get(target_sid or "", [])
+            ],
             "pendingPermissions": [
                 p.to_dict()
                 for p in self._pending_permissions.values()
-                if not p.session_id or p.session_id == self.active_session_id
+                if not p.session_id or p.session_id == target_sid
             ],
         }

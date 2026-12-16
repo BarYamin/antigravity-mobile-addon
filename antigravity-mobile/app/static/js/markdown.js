@@ -67,12 +67,46 @@
 
     const lines = text.split("\n");
     const out = [];
-    let inUl = false;
-    let inOl = false;
+    const listStack = [];
+
+    const popList = () => {
+      const top = listStack.pop();
+      if (!top) return;
+      if (top.liOpen) out.push("</li>");
+      out.push(`</${top.tag}>`);
+    };
 
     const closeLists = () => {
-      if (inUl) { out.push("</ul>"); inUl = false; }
-      if (inOl) { out.push("</ol>"); inOl = false; }
+      while (listStack.length) popList();
+    };
+
+    const pushListItem = (tag, indentStr, content, startNum = 1) => {
+      const indent = indentStr.replace(/\t/g, "  ").length;
+      while (listStack.length && indent < listStack[listStack.length - 1].indent) {
+        popList();
+      }
+      if (listStack.length) {
+        const top = listStack[listStack.length - 1];
+        if (indent > top.indent) {
+          const openTag = tag === "ol" && startNum > 1 ? `<ol start="${startNum}">` : `<${tag}>`;
+          out.push(openTag);
+          listStack.push({ tag, indent, liOpen: false });
+        } else if (top.tag !== tag) {
+          popList();
+          const openTag = tag === "ol" && startNum > 1 ? `<ol start="${startNum}">` : `<${tag}>`;
+          out.push(openTag);
+          listStack.push({ tag, indent, liOpen: false });
+        } else if (top.liOpen) {
+          out.push("</li>");
+          top.liOpen = false;
+        }
+      } else {
+        const openTag = tag === "ol" && startNum > 1 ? `<ol start="${startNum}">` : `<${tag}>`;
+        out.push(openTag);
+        listStack.push({ tag, indent, liOpen: false });
+      }
+      out.push(`<li>${renderInline(content)}`);
+      listStack[listStack.length - 1].liOpen = true;
     };
 
     for (let i = 0; i < lines.length; i++) {
@@ -117,19 +151,15 @@
         continue;
       }
 
-      const ulMatch = line.match(/^\s*[-*+]\s+(.*)$/);
+      const ulMatch = line.match(/^(\s*)[-*+]\s+(.*)$/);
       if (ulMatch) {
-        if (inOl) { out.push("</ol>"); inOl = false; }
-        if (!inUl) { out.push("<ul>"); inUl = true; }
-        out.push(`<li>${renderInline(ulMatch[1])}</li>`);
+        pushListItem("ul", ulMatch[1], ulMatch[2]);
         continue;
       }
 
-      const olMatch = line.match(/^\s*\d+\.\s+(.*)$/);
+      const olMatch = line.match(/^(\s*)(\d+)\.\s+(.*)$/);
       if (olMatch) {
-        if (inUl) { out.push("</ul>"); inUl = false; }
-        if (!inOl) { out.push("<ol>"); inOl = true; }
-        out.push(`<li>${renderInline(olMatch[1])}</li>`);
+        pushListItem("ol", olMatch[1], olMatch[3], Number(olMatch[2]) || 1);
         continue;
       }
 
