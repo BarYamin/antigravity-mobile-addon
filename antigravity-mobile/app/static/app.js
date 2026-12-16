@@ -55,6 +55,7 @@
     chatTitle: $("chat-title"),
     pillModel: $("pill-model"),
     pillMode: $("pill-mode"),
+    pillContext: $("pill-context"),
     statusBanner: $("status-banner"),
     statusBannerText: $("status-banner-text"),
     statusBannerActions: $("status-banner-actions"),
@@ -103,6 +104,7 @@
     configOptions: [],
     availableCommands: [],
     usage: {},
+    accountTier: null,
     timeline: [],
     timelineOffset: 0,
     timelineTotal: 0,
@@ -310,6 +312,9 @@
   els.drawerBackdrop.addEventListener("click", closeDrawer);
   els.pillModel.addEventListener("click", () => openSettings("session"));
   els.pillMode.addEventListener("click", () => openSettings("session"));
+  if (els.pillContext) {
+    els.pillContext.addEventListener("click", () => runLocalSlashCommand("usage"));
+  }
 
   function openTerminalView() {
     closeDrawer();
@@ -654,7 +659,7 @@
         scrollToBottom();
         break;
       case "assistant_chunk":
-        appendTimelineText("assistant", msg.text || "", msg.timestamp);
+        appendTimelineText("assistant", msg.text || "", msg.timestamp, msg.messageId);
         renderTimeline();
         scrollToBottom();
         break;
@@ -818,6 +823,13 @@
       case "btw_promoted":
         if (btwCtrl) btwCtrl.handlePromoted(msg);
         break;
+      case "session_forked":
+        if (Array.isArray(msg.sessions)) {
+          state.sessions = msg.sessions;
+          renderSessions();
+        }
+        showToast("Conversation forked");
+        break;
     }
   }
 
@@ -896,6 +908,7 @@
     state.configOptions = s.configOptions || [];
     state.availableCommands = s.availableCommands || [];
     state.usage = s.usage || {};
+    state.accountTier = s.accountTier || state.accountTier || null;
     state.timeline = Array.isArray(s.timeline) ? s.timeline : [];
     state.timelineOffset = Number(s.timelineOffset || 0);
     state.timelineTotal = Number(s.timelineTotal || state.timeline.length);
@@ -951,18 +964,24 @@
     els.agentVersion.textContent = state.agentVersion ? `agy ${state.agentVersion} · Home Assistant` : "Home Assistant";
   }
 
-  function appendTimelineText(role, text, timestamp) {
+  function appendTimelineText(role, text, timestamp, messageId) {
     if (!text) return;
     const last = state.timeline[state.timeline.length - 1];
-    if (last && last.type === role) {
+    if (last && last.type === role && !(messageId && last.messageId && last.messageId !== messageId)) {
       last.text += text;
       if (timestamp && (role === "user" || role === "assistant") && !last.timestamp) {
         last.timestamp = timestamp;
+      }
+      if (messageId && role === "assistant" && !last.messageId) {
+        last.messageId = messageId;
       }
     } else {
       const item = { type: role, text };
       if (timestamp && (role === "user" || role === "assistant")) {
         item.timestamp = timestamp;
+      }
+      if (messageId && role === "assistant") {
+        item.messageId = messageId;
       }
       state.timeline.push(item);
     }
@@ -1064,6 +1083,21 @@
   }
 
   function renderUsage() {
+    if (els.pillContext) {
+      const pct = contextPercent();
+      const used = Number(state.usage.used || 0);
+      const size = Number(state.usage.size || 0);
+      if (pct !== null && size > 0) {
+        els.pillContext.textContent = `ctx ${pct}%`;
+        els.pillContext.title = `Context: ${used.toLocaleString()} / ${size.toLocaleString()} tokens (${pct}%) — tap for /usage`;
+        els.pillContext.classList.remove("hidden");
+        els.pillContext.classList.toggle("warn", pct >= 60 && pct < 85);
+        els.pillContext.classList.toggle("danger", pct >= 85);
+      } else {
+        els.pillContext.classList.add("hidden");
+        els.pillContext.classList.remove("warn", "danger");
+      }
+    }
     updateSettingsRowMeta();
     if (state.settings.page === "session" || state.settings.page === "index") renderSettings();
   }
@@ -1344,6 +1378,19 @@
           renderSessions();
         });
 
+        const forkBtn = document.createElement("button");
+        forkBtn.type = "button";
+        forkBtn.className = "session-menu-btn";
+        forkBtn.textContent = uiLabel("⑂", "Fork");
+        forkBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          clearSessionRowStates();
+          closeDrawer();
+          showChatView();
+          setSessionLoading(s.sessionId, "Forking conversation…");
+          sendWS({ type: "fork_session", sessionId: s.sessionId });
+        });
+
         const delBtn = document.createElement("button");
         delBtn.type = "button";
         delBtn.className = "session-menu-btn danger";
@@ -1361,7 +1408,7 @@
           renderSessions();
         });
 
-        menuBar.append(pinBtn, renameBtn, delBtn);
+        menuBar.append(pinBtn, renameBtn, forkBtn, delBtn);
         row.appendChild(menuBar);
       }
 
@@ -1496,13 +1543,16 @@
           body.textContent = item.text;
           div.appendChild(body);
         }
-        if (item.images && item.images.length) {
+        const attList = Array.isArray(item.attachments) && item.attachments.length ? item.attachments : item.images;
+        if (attList && attList.length) {
           const badges = document.createElement("div");
           badges.className = "msg-user-images";
-          item.images.forEach((im) => {
+          attList.forEach((im) => {
             const b = document.createElement("span");
             b.className = "msg-user-img-badge";
-            b.textContent = uiLabel("📎", im.name || "image");
+            const k = im.kind || (String(im.mimeType || "").startsWith("image/") ? "image" : "file");
+            const ico = k === "pdf" ? "📄" : k === "audio" ? "🎵" : k === "text" ? "📝" : "📎";
+            b.textContent = uiLabel(ico, im.name || "attachment");
             badges.appendChild(b);
           });
           div.appendChild(badges);
@@ -1531,7 +1581,26 @@
         div.innerHTML = renderMarkdown(item.text || "");
         wireCopyButtons(div);
         const timeEl = createMessageTimeEl(item.timestamp);
-        if (timeEl) div.appendChild(timeEl);
+        if (item.messageId && state.sessionId) {
+          const foot = document.createElement("div");
+          foot.className = "msg-assistant-footer";
+          const fBtn = document.createElement("button");
+          fBtn.type = "button";
+          fBtn.className = "msg-fork-btn";
+          fBtn.textContent = "⑂ Fork";
+          fBtn.title = "Fork conversation from this message";
+          fBtn.disabled = Boolean(state.isRunning || state.loadingSessionId);
+          fBtn.addEventListener("click", () => {
+            if (state.isRunning || state.loadingSessionId) return;
+            setSessionLoading(state.sessionId, "Forking conversation…");
+            sendWS({ type: "fork_session", sessionId: state.sessionId, messageId: item.messageId });
+          });
+          foot.appendChild(fBtn);
+          if (timeEl) foot.appendChild(timeEl);
+          div.appendChild(foot);
+        } else if (timeEl) {
+          div.appendChild(timeEl);
+        }
         frag.appendChild(div);
       } else if (item.type === "plan") {
         frag.appendChild(renderPlanCard(item));
@@ -2212,11 +2281,12 @@
     const ok = sendWS({
       type: "prompt",
       text,
-      images: state.attachments.map((a) => ({
-        mimeType: a.mimeType,
-        data: a.base64,
-        name: a.name,
-      })),
+      attachments: state.attachments.map((a) => {
+        const out = { kind: a.kind, mimeType: a.mimeType, name: a.name };
+        if (a.kind === "text") out.text = a.text;
+        else out.data = a.base64;
+        return out;
+      }),
     });
     if (!ok) return;
 
@@ -2241,6 +2311,7 @@
   // Slash command menu (Local instant menus + ACP skills/workflows + HA shortcuts)
   const localSlashCommands = [
     { name: "btw", description: "Ask a read-only side question without interrupting the agent", tag: "app", instant: false },
+    { name: "fork", description: "Fork the current conversation into a new branch", tag: "app", instant: true },
     { name: "artifact", description: "View artifacts produced in this conversation", tag: "app", instant: true },
     { name: "usage", description: "Show session tokens, context & account quota", tag: "app", instant: true },
     { name: "model", description: "Open model & thinking level selector", tag: "app", instant: true },
@@ -2304,6 +2375,15 @@
     }
     if (name === "new" || name === "clear") {
       startNewChat();
+      return;
+    }
+    if (name === "fork") {
+      if (!state.sessionId) {
+        showToast("No active conversation to fork");
+        return;
+      }
+      setSessionLoading(state.sessionId, "Forking conversation…");
+      sendWS({ type: "fork_session", sessionId: state.sessionId });
       return;
     }
     if (name === "model" || name === "mode") {
@@ -2376,6 +2456,21 @@
       }
 
       let renderedAny = false;
+
+      const tierInfo = (data && data.tier && typeof data.tier === "object" ? data.tier : null) || state.accountTier;
+      if (tierInfo && tierInfo.name) {
+        renderedAny = true;
+        const tBar = document.createElement("div");
+        tBar.className = "usage-tier-banner";
+        const tLeft = document.createElement("span");
+        tLeft.className = "usage-tier-label";
+        tLeft.textContent = "Account Plan";
+        const tVal = document.createElement("span");
+        tVal.className = "usage-tier-badge";
+        tVal.textContent = tierInfo.name;
+        tBar.append(tLeft, tVal);
+        wrap.appendChild(tBar);
+      }
 
       if (sessionInfo) {
         const ctxSize = Number(sessionInfo.context_size || 0);
@@ -2702,16 +2797,62 @@
     updateSlashPopover();
   });
 
-  // Image attachments
+  // File attachments (images, PDFs, audio, and text/config/code files)
+  const MAX_ATTACHMENTS = 4;
+  const MAX_BINARY_BYTES = 10 * 1024 * 1024;
+  const MAX_TEXT_BYTES = 512 * 1024;
+  const TEXT_EXT_RE = /\.(txt|md|yaml|yml|json|csv|log|py|js|ts|css|html|xml|toml|ini|conf|cfg|sh)$/i;
+
+  function formatBytesShort(n) {
+    if (!n || n < 1024) return `${n || 0} B`;
+    if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function classifyAttachment(file) {
+    const mime = String(file.type || "").toLowerCase();
+    const name = String(file.name || "attachment");
+    if (mime.startsWith("image/")) return { kind: "image", mimeType: mime };
+    if (mime === "application/pdf" || /\.pdf$/i.test(name)) return { kind: "pdf", mimeType: "application/pdf" };
+    if (mime.startsWith("audio/") || /\.(mp3|wav|m4a|ogg|flac|aac)$/i.test(name)) {
+      return { kind: "audio", mimeType: mime || "audio/mpeg" };
+    }
+    if (
+      mime.startsWith("text/") ||
+      mime === "application/json" ||
+      mime === "application/xml" ||
+      mime === "application/yaml" ||
+      mime === "application/x-yaml" ||
+      TEXT_EXT_RE.test(name)
+    ) {
+      return { kind: "text", mimeType: mime || "text/plain" };
+    }
+    return null;
+  }
+
   els.btnAttach.addEventListener("click", () => els.fileInput.click());
   els.fileInput.addEventListener("change", async () => {
     const files = Array.from(els.fileInput.files || []);
-    for (const file of files.slice(0, 4)) {
+    const remaining = Math.max(0, MAX_ATTACHMENTS - state.attachments.length);
+    if (files.length > remaining) {
+      showToast(`Up to ${MAX_ATTACHMENTS} attachments per message`);
+    }
+    for (const file of files.slice(0, remaining)) {
+      const info = classifyAttachment(file);
+      if (!info) {
+        showToast(`Unsupported file type: ${file.name}`);
+        continue;
+      }
+      const limit = info.kind === "text" ? MAX_TEXT_BYTES : MAX_BINARY_BYTES;
+      if (file.size > limit) {
+        showToast(`${file.name} exceeds ${formatBytesShort(limit)} limit`);
+        continue;
+      }
       try {
-        const att = await readImageAsBase64(file);
+        const att = await readAttachmentFile(file, info);
         state.attachments.push(att);
       } catch {
-        showToast("Could not read image");
+        showToast(`Could not read ${file.name}`);
       }
     }
     els.fileInput.value = "";
@@ -2719,21 +2860,36 @@
     updateSendEnabled();
   });
 
-  function readImageAsBase64(file) {
+  function readAttachmentFile(file, info) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
-      reader.onload = () => {
-        const result = String(reader.result || "");
-        const commaIdx = result.indexOf(",");
-        resolve({
-          name: file.name,
-          mimeType: file.type || "image/jpeg",
-          dataUrl: result,
-          base64: commaIdx >= 0 ? result.slice(commaIdx + 1) : result,
-        });
-      };
       reader.onerror = reject;
-      reader.readAsDataURL(file);
+      if (info.kind === "text") {
+        reader.onload = () => {
+          resolve({
+            kind: "text",
+            name: file.name,
+            size: file.size,
+            mimeType: info.mimeType,
+            text: String(reader.result || ""),
+          });
+        };
+        reader.readAsText(file);
+      } else {
+        reader.onload = () => {
+          const result = String(reader.result || "");
+          const commaIdx = result.indexOf(",");
+          resolve({
+            kind: info.kind,
+            name: file.name,
+            size: file.size,
+            mimeType: info.mimeType,
+            dataUrl: info.kind === "image" ? result : "",
+            base64: commaIdx >= 0 ? result.slice(commaIdx + 1) : result,
+          });
+        };
+        reader.readAsDataURL(file);
+      }
     });
   }
 
@@ -2742,19 +2898,39 @@
     els.attachmentsPreview.classList.toggle("hidden", state.attachments.length === 0);
     state.attachments.forEach((att, idx) => {
       const chip = document.createElement("div");
-      chip.className = "att-chip";
-      const img = document.createElement("img");
-      img.src = att.dataUrl;
-      img.alt = att.name;
+      if (att.kind === "image" && att.dataUrl) {
+        chip.className = "att-chip";
+        const img = document.createElement("img");
+        img.src = att.dataUrl;
+        img.alt = att.name;
+        chip.appendChild(img);
+      } else {
+        chip.className = "att-chip att-chip-file";
+        const ico = document.createElement("span");
+        ico.className = "att-file-icon";
+        ico.textContent = att.kind === "pdf" ? "📄" : att.kind === "audio" ? "🎵" : "📝";
+        const meta = document.createElement("span");
+        meta.className = "att-file-meta";
+        const nm = document.createElement("span");
+        nm.className = "att-file-name";
+        nm.textContent = att.name || "file";
+        const sz = document.createElement("span");
+        sz.className = "att-file-size";
+        sz.textContent = formatBytesShort(att.size);
+        meta.append(nm, sz);
+        chip.append(ico, meta);
+      }
       const rm = document.createElement("button");
+      rm.type = "button";
       rm.className = "att-remove";
       rm.textContent = "×";
+      rm.setAttribute("aria-label", `Remove ${att.name || "attachment"}`);
       rm.addEventListener("click", () => {
         state.attachments.splice(idx, 1);
         renderAttachments();
         updateSendEnabled();
       });
-      chip.append(img, rm);
+      chip.appendChild(rm);
       els.attachmentsPreview.appendChild(chip);
     });
   }
