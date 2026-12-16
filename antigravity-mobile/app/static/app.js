@@ -757,6 +757,9 @@
         break;
       case "settings_result":
         if (msg.ok && msg.action === "addon") state.settings.addonChanged = true;
+        if (msg.ok && (msg.action === "app_toggle" || msg.action === "app_sync_mcp") && typeof msg.message === "string" && msg.message.includes("Restart agy")) {
+          state.settings.mcpChanged = true;
+        }
         if (!msg.ok && msg.action === "agy") state.settings.agyChanged = false;
         state.settings.notice = { ok: Boolean(msg.ok), text: msg.message || (msg.ok ? "Saved" : "Something went wrong") };
         if (msg.ok && msg.action === "logout") {

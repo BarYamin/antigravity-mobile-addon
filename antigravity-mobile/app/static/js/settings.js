@@ -10,6 +10,7 @@
     session: "This chat",
     permissions: "Permissions",
     integrations: "Integrations",
+    apps: "Connected apps",
     account: "Account & system",
   };
 
@@ -219,7 +220,8 @@
         showToast("Administrator access required.");
         return;
       }
-      state.settings.busy[action + ":" + (args.name || "")] = true;
+      const key = args.name || args.slug || "";
+      state.settings.busy[action + ":" + key] = true;
       state.settings.confirmKey = null;
       sendWS({ type: "settings_action", action, args });
       renderSettings();
@@ -449,6 +451,20 @@
             btn("Restart add-on", () => settingsAction("addon_restart"), { busy: isBusy("addon_restart") })
           )
         );
+      } else if (state.settings.mcpChanged) {
+        out.push(
+          h(
+            "div",
+            { class: "set-notice" },
+            h("span", { text: "MCP configuration updated. Restart agy to connect." }),
+            btn("Restart agy", () => {
+              state.settings.mcpChanged = false;
+              showToast("Restarting agy…");
+              sendWS({ type: "restart_acp" });
+              renderSettings();
+            })
+          )
+        );
       } else if (state.settings.agyChanged) {
         out.push(
           h(
@@ -457,6 +473,7 @@
             h("span", { text: "Saved to settings.json. Restart agy to apply it to running chats." }),
             btn("Restart agy", () => {
               state.settings.agyChanged = false;
+              state.settings.mcpChanged = false;
               showToast("Restarting agy…");
               sendWS({ type: "restart_acp" });
               renderSettings();
@@ -486,6 +503,7 @@
         session: renderSettingsSession,
         permissions: renderSettingsPermissions,
         integrations: renderSettingsIntegrations,
+        apps: renderSettingsApps,
         account: renderSettingsAccount,
       };
       const body = h("div", { class: "set-page" }, noticeBlock(), (builders[page] || renderSettingsIndex)());
@@ -530,6 +548,8 @@
       const addonLocked = !addon.available || readOnlyNonAdmin;
       const mcp = d.mcp || [];
       const mcpOn = mcp.filter((m) => m.enabled).length;
+      const apps = d.apps || [];
+      const appsOn = apps.filter((a) => a.enabled).length;
       const harness = d.harness || {};
       const conv = d.conversations || {};
 
@@ -542,6 +562,7 @@
           ? null
           : btn("Restart agy", () => {
               state.settings.agyChanged = false;
+              state.settings.mcpChanged = false;
               showToast("Restarting agy…");
               sendWS({ type: "restart_acp" });
             })
@@ -590,6 +611,7 @@
 
         setHeader("Integrations"),
         setGroup(
+          linkRow("Connected apps", appsOn ? `${appsOn} on · ${apps.length} installed` : apps.length ? `0 on · ${apps.length} installed` : "None", "apps"),
           linkRow("MCP servers", mcp.length ? `${mcpOn} on · ${mcp.length - mcpOn} off` : "None", "integrations"),
           linkRow("Plugins", `${(d.plugins || []).length} installed`, "integrations"),
           linkRow("Skills", String((harness.skills || []).length), "integrations"),
@@ -891,11 +913,17 @@
       };
 
       const addon = d.addon || {};
+      const apps = d.apps || [];
+      const appsOn = apps.filter((a) => a.enabled).length;
       const skills = harness.skills || [];
       const hooks = harness.hooks || [];
 
       return [
         loadingNote(),
+        setHeader("Connected apps", "allowed_apps"),
+        setGroup(
+          linkRow("Manage Home Assistant apps", appsOn ? `${appsOn} on · ${apps.length} installed` : `${apps.length} installed`, "apps")
+        ),
         setHeader("MCP servers", "agy mcp"),
         setGroup(mcpRows),
         errors.mcp ? setNote(errors.mcp, "error") : null,
@@ -944,6 +972,79 @@
             : h("div", { class: "set-row set-empty", text: "No hooks. Turn on “Safety and validation hooks” to add the Home Assistant ones." })
         ),
         setNote("Hooks follow the “Safety and validation hooks” add-on option."),
+      ];
+    }
+
+    function renderSettingsApps() {
+      const d = sData();
+      const addon = d.addon || {};
+      const apps = d.apps || [];
+      const errors = d.errors || {};
+      const readOnlyNonAdmin = state.isAdmin === false;
+      const addonLocked = !addon.available || readOnlyNonAdmin;
+
+      const appRows = apps.map((app) => {
+        const parts = [app.state === "started" ? "running" : app.state || "unknown"];
+        if (app.version) parts.push("v" + app.version);
+        if (app.mcp) {
+          if (app.enabled && app.mcp.wired) parts.push(`MCP wired (${app.mcp.name})`);
+          else if (app.enabled) parts.push(`MCP not wired (${app.mcp.name})`);
+          else parts.push(`auto-wires ${app.mcp.name} MCP`);
+        }
+        return h(
+          "div",
+          { class: "set-row" },
+          labelBlock(app.name, app.slug, parts.join(" · ")),
+          app.enabled && (!app.mcp || !app.mcp.wired) && (app.mcp || app.state === "started")
+            ? btn("Check MCP", () => settingsAction("app_sync_mcp", { slug: app.slug }), {
+                cls: "compact",
+                disabled: addonLocked,
+                busy: isBusy("app_sync_mcp", app.slug),
+              })
+            : null,
+          switchEl(
+            app.enabled,
+            `Enable ${app.name}`,
+            (on) => settingsAction("app_toggle", { slug: app.slug, enabled: on }),
+            addonLocked || isBusy("app_toggle", app.slug)
+          )
+        );
+      });
+
+      if (!apps.length) {
+        appRows.push(
+          h("div", {
+            class: "set-row set-empty",
+            text: readOnlyNonAdmin
+              ? "Connected apps are managed by a Home Assistant administrator."
+              : addonLocked
+                ? "Connected apps are only available when running as a Home Assistant add-on."
+                : errors.apps
+                  ? "Could not list installed apps."
+                  : "No other Home Assistant apps installed.",
+          })
+        );
+      }
+
+      return [
+        loadingNote(),
+        setHeader("Home Assistant apps", "default off"),
+        setGroup(appRows),
+        readOnlyNonAdmin
+          ? setNote("Signed in as a non-admin Home Assistant user. Enabling apps or syncing MCP integrations requires an administrator.")
+          : null,
+        errors.apps ? setNote(errors.apps, "error") : null,
+        h(
+          "div",
+          { class: "set-actions" },
+          btn("Refresh apps", () => {
+            showToast("Refreshing apps…");
+            sendWS({ type: "settings_get" });
+          })
+        ),
+        setNote(
+          "All apps start off by default. Enabling an app grants ha-api app access (info, logs, start, stop, restart) and automatically discovers MCP servers: ESPHome Device Builder (/api/mcp), ha-mcp (auto-detected from logs), and a generic /api/mcp or /mcp probe on exposed ports of other enabled apps. Disabling removes managed MCP entries."
+        ),
       ];
     }
 
