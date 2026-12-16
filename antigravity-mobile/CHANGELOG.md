@@ -2,6 +2,13 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.7.0-beta.4
+- **Connected Apps Allowlist, `ha-api app` CLI & Auto-MCP Discovery** ([#8](https://github.com/BarYamin/antigravity-mobile-addon/pull/8) by @domgrimm):
+  - Added a default-off per-app `allowed_apps` allowlist managed in **Settings → Connected apps** (admin-only), gating `ha-api app <list|info|logs|start|stop|restart>` (with `option_keys`-only info, capped `--tail 200` logs, and token/secret-path redaction)
+  - Auto-discovers and wires MCP servers for enabled Home Assistant apps (ESPHome `/api/mcp`, `ha-mcp` private path from bounded trailing logs, and generic `/api/mcp` or `/mcp` probes on validated internal hostnames), tracking managed entries separately so manually configured MCP servers are preserved
+- **Toggleable Per-User Chat Separation (`per_user_chats`)** ([#9](https://github.com/BarYamin/antigravity-mobile-addon/pull/9) by @domgrimm):
+  - Added a live-applied `per_user_chats` option (default `false`, admin-only) giving each Home Assistant user their own sidebar conversation list, per-connection active chat view (independent across multiple devices on the same account), live streams, `/usage` session metrics, `/btw` side questions, and artifact viewer UI while keeping legacy unowned chats admin-only and documenting the UI-only isolation boundary
+
 ## 1.7.0-beta.3
 - **Side Question (`/btw`) Support via Native ACP `session/fork`**:
   - Added `/btw <question>` to ask quick read-only side questions at any time—including mid-turn while the main agent is busy—without interrupting the running turn or adding anything to the main chat history
