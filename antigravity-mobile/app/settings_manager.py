@@ -48,6 +48,7 @@ ADDON_OPTION_TYPES: dict[str, Any] = {
     "enable_terminal_tab": bool,
     "allowed_non_admin_users": list,
     "allowed_apps": list,
+    "per_user_chats": bool,
     "gemini_api_key": str,
 }
 

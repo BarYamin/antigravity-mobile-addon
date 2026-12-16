@@ -645,6 +645,7 @@
             allowedList.length ? `${allowedList.length} allowed · HA config` : "Admins only · HA config",
             "allowed_non_admin_users"
           ),
+          toggleRow("Per-user chats", "per_user_chats", addon.per_user_chats === true, (on) => addonUpdate({ per_user_chats: on }), { disabled: addonLocked }),
           valueRow("Terminal tab", addon.enable_terminal_tab === false ? "Off · HA config" : "On · HA config", "enable_terminal_tab")
         ),
         setNote(
@@ -652,7 +653,7 @@
             ? "Add-on configuration is managed by a Home Assistant administrator in Settings → Apps → Antigravity Mobile → Configuration."
             : addonLocked
             ? "Add-on options can only be changed when this runs as a Home Assistant add-on."
-            : "Add-on options take effect after the add-on restarts. Non-admin allowlist, Turbo mode, and Terminal tab are managed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."
+            : "Per-user chats applies immediately as UI conversation separation (not container isolation); most other add-on options take effect after restart. Non-admin allowlist, Turbo mode, and Terminal tab are managed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."
         ),
 
         setHeader("Account & system"),

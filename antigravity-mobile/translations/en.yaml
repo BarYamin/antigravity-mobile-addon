@@ -29,6 +29,9 @@ configuration:
   allowed_apps:
     name: Connected Apps (Allowlist)
     description: List of Home Assistant app (add-on) slugs that Antigravity may inspect, control via `ha-api app`, and auto-wire MCP connections for (ESPHome `/api/mcp`, `ha-mcp`, or generic `/api/mcp` / `/mcp` endpoints). Empty (default off) until enabled per app in Settings → Connected apps.
+  per_user_chats:
+    name: Separate Chats Per User
+    description: "Give each Home Assistant user their own chat view, sidebar conversation list, /btw side questions, and artifact viewer UI (disabled by default = shared view). This is UI-level conversation separation only — not container, filesystem, or sandbox isolation. Users still share the same agy process, /homeassistant files, on-disk session storage, and Google account quota."
   gemini_api_key:
     name: Gemini API Key (Optional)
     description: Leave empty to sign in interactively with your Google Account via the Terminal tab.

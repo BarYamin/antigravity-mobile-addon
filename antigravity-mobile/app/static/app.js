@@ -756,7 +756,7 @@
         if (state.settings.page) renderSettings();
         break;
       case "settings_result":
-        if (msg.ok && msg.action === "addon") state.settings.addonChanged = true;
+        if (msg.ok && msg.action === "addon" && msg.message !== "Saved and applied.") state.settings.addonChanged = true;
         if (msg.ok && (msg.action === "app_toggle" || msg.action === "app_sync_mcp") && typeof msg.message === "string" && msg.message.includes("Restart agy")) {
           state.settings.mcpChanged = true;
         }

@@ -36,6 +36,7 @@ options:
   enable_terminal_tab: true
   allowed_non_admin_users: []
   allowed_apps: []
+  per_user_chats: false
   gemini_api_key: ""
 schema:
   agy_auto_update: bool
@@ -50,4 +51,5 @@ schema:
     - str
   allowed_apps:
     - str
+  per_user_chats: bool
   gemini_api_key: "password?"

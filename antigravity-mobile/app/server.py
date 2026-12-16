@@ -77,6 +77,15 @@ _ADMIN_ONLY_WS_COMMANDS = frozenset({
 })
 
 
+def _is_per_user_chats_enabled(settings_mgr: SettingsManager | None) -> bool:
+    """Return True when per-user UI conversation separation is enabled."""
+    if settings_mgr is not None:
+        addon_opts = settings_mgr.addon_options()
+        if "per_user_chats" in addon_opts and addon_opts.get("per_user_chats") is not None:
+            return bool(addon_opts.get("per_user_chats"))
+    return os.environ.get("AGY_PER_USER_CHATS", "false").strip().lower() == "true"
+
+
 def _allowed_non_admin_entries(settings_mgr: SettingsManager) -> set[str]:
     """Return exact HA usernames / user IDs opted into allowed_non_admin_users."""
     addon_opts = settings_mgr.addon_options()
@@ -321,6 +330,8 @@ def create_app(
     app["auth_users_cache"] = {}
     app["websockets"] = set()
     app["ws_contexts"] = {}
+    app["user_active_sessions"] = {}
+    app["per_user_state"] = {"active": _is_per_user_chats_enabled(settings_mgr)}
     app["terminal_websockets"] = {}
     app["http_client"] = None
 
@@ -341,6 +352,10 @@ def create_app(
     async def enforce_access_policy(*, force_refresh: bool = False) -> None:
         if force_refresh:
             await _get_ha_auth_users(app, force_refresh=True)
+        prev_per_user = bool(app["per_user_state"]["active"])
+        new_per_user = _is_per_user_chats_enabled(settings_mgr)
+        per_user_changed = prev_per_user != new_per_user
+        app["per_user_state"]["active"] = new_per_user
         for ctx in list(app["ws_contexts"].values()):
             ws_conn = ctx["ws"]
             if ws_conn.closed:
@@ -348,6 +363,9 @@ def create_app(
             resolved = await _resolve_user_by_id(ctx["user_id"], app, force_refresh=False)
             if not resolved or not resolved["allowed"] or resolved["is_admin"] != ctx["is_admin"]:
                 await ws_conn.close(code=4003, message=b"Access revoked")
+                continue
+            if per_user_changed and ctx.get("on_per_user_toggled") is not None:
+                await ctx["on_per_user_toggled"](new_per_user)
         for term_entry in list(app["terminal_websockets"].values()):
             c_ws = term_entry["client_ws"]
             if c_ws.closed:
@@ -374,7 +392,7 @@ def create_app(
         async def _boot_acp() -> None:
             try:
                 await client.start()
-                if not client.active_session_id:
+                if not client.active_session_id and not bool(app_inst["per_user_state"]["active"]):
                     await client.new_session()
             except Exception as exc:
                 logger.warning("Initial ACP boot deferred: %s", exc)
@@ -415,11 +433,23 @@ def create_app(
         )
 
     async def handle_artifact_file(request: web.Request) -> web.StreamResponse:
-        sid = (request.query.get("session") or client.active_session_id or "").strip()
+        per_user = bool(app["per_user_state"]["active"])
+        auth = await _resolve_ingress_user(request, app)
+        if not auth or not auth["allowed"]:
+            raise web.HTTPForbidden(text="Forbidden")
+        user_id = str(auth.get("user_id") or "")
+        is_admin = bool(auth["is_admin"])
+        raw_sid = (request.query.get("session") or "").strip()
+        if per_user:
+            sid = raw_sid or str(app["user_active_sessions"].get(user_id) or "").strip()
+        else:
+            sid = raw_sid or (client.active_session_id or "").strip()
         name = (request.query.get("name") or "").strip()
         as_download = (request.query.get("download") or "").strip().lower() in ("1", "true", "yes")
         if not sid or not name:
             raise web.HTTPBadRequest(text="Missing session or name")
+        if per_user and not client.can_access_session(sid, user_id=user_id, is_admin=is_admin):
+            raise web.HTTPForbidden(text="Forbidden")
         try:
             if as_download:
                 file_path, download_name, mime = client.resolve_artifact_download(sid, name)
@@ -464,7 +494,25 @@ def create_app(
         ws = web.WebSocketResponse(heartbeat=25.0, max_msg_size=20 * 1024 * 1024)
         await ws.prepare(request)
         app["websockets"].add(ws)
-        app["ws_contexts"][id(ws)] = {"ws": ws, "user_id": user_id, "is_admin": is_admin}
+
+        # Each connection views its own conversation. The user-level map is only the
+        # default for the user's next connection (and the artifact HTTP fallback).
+        conn_view = {"sid": app["user_active_sessions"].get(user_id) if user_id else None}
+
+        def _get_user_sid() -> str | None:
+            if not user_id:
+                return None
+            return conn_view["sid"]
+
+        def _set_user_sid(sid: str | None) -> None:
+            if not user_id:
+                return
+            prev = conn_view["sid"]
+            conn_view["sid"] = sid
+            if sid:
+                app["user_active_sessions"][user_id] = sid
+            elif app["user_active_sessions"].get(user_id) == prev:
+                app["user_active_sessions"].pop(user_id, None)
 
         async def send_json(payload: dict[str, Any]) -> None:
             if not ws.closed:
@@ -473,7 +521,80 @@ def create_app(
                 except (ConnectionResetError, ConnectionError, RuntimeError):
                     pass
 
-        unsubscribe = client.subscribe(send_json)
+        def _subscribe_for_mode(per_user_enabled: bool) -> Any:
+            if per_user_enabled:
+                return client.subscribe(
+                    send_json,
+                    session_getter=_get_user_sid,
+                    user_context=(user_id, is_admin),
+                )
+            return client.subscribe(send_json)
+
+        per_user = bool(app["per_user_state"]["active"])
+        unsubscribe: Any = lambda: None
+
+        async def _ensure_user_session_snapshot() -> dict[str, Any]:
+            cur = _get_user_sid()
+            if cur and not client.can_access_session(cur, user_id=user_id, is_admin=is_admin):
+                _set_user_sid(None)
+                cur = None
+            if client.connected and user_id:
+                if cur:
+                    if not client.has_session_state(cur):
+                        return await client.load_session(cur, user_id=user_id, is_admin=is_admin)
+                    return client.snapshot(session_id=cur, user_id=user_id, is_admin=is_admin)
+                try:
+                    accessible = await client.list_sessions(user_id=user_id, is_admin=is_admin)
+                except Exception:
+                    accessible = []
+                if accessible:
+                    picked = str(accessible[0].get("sessionId") or "").strip()
+                    if picked:
+                        snap_loaded = await client.load_session(
+                            picked,
+                            title=accessible[0].get("title"),
+                            user_id=user_id,
+                            is_admin=is_admin,
+                        )
+                        _set_user_sid(picked)
+                        return snap_loaded
+                created = await client.new_session(user_id=user_id, is_admin=is_admin)
+                _set_user_sid(created.get("sessionId") or created.get("activeSessionId"))
+                return created
+            return client.snapshot(session_id=cur, user_id=user_id, is_admin=is_admin)
+
+        async def _on_per_user_toggled(new_per_user: bool) -> None:
+            nonlocal unsubscribe
+            unsubscribe()
+            unsubscribe = lambda: None
+            if new_per_user:
+                try:
+                    snap_obj = await _ensure_user_session_snapshot()
+                except Exception as exc:
+                    logger.warning("Failed initializing per-user session on toggle: %s", exc)
+                    snap_obj = client.snapshot(session_id=None, user_id=user_id, is_admin=is_admin)
+            else:
+                snap_obj = client.snapshot()
+            snap_obj["login"] = login_mgr.snapshot()
+            snap_obj["isAdmin"] = is_admin
+            await send_json({"type": "state_sync", "state": snap_obj})
+            unsubscribe = _subscribe_for_mode(new_per_user)
+            if client.connected:
+                try:
+                    if new_per_user:
+                        sessions = await client.list_sessions(user_id=user_id, is_admin=is_admin)
+                    else:
+                        sessions = await client.list_sessions()
+                    await send_json({"type": "sessions_list", "sessions": sessions})
+                except Exception:
+                    pass
+
+        app["ws_contexts"][id(ws)] = {
+            "ws": ws,
+            "user_id": user_id,
+            "is_admin": is_admin,
+            "on_per_user_toggled": _on_per_user_toggled,
+        }
 
         try:
             # Ensure ACP is connected and has an active session on first connect
@@ -482,16 +603,25 @@ def create_app(
                     await client.start()
                 except Exception as exc:
                     await send_json({"type": "error", "error": str(exc)})
-            if client.connected and not client.active_session_id:
+            per_user = bool(app["per_user_state"]["active"])
+            if per_user:
                 try:
-                    await client.new_session()
+                    snap = await _ensure_user_session_snapshot()
                 except Exception as exc:
                     await send_json({"type": "error", "error": str(exc)})
+                    snap = client.snapshot(session_id=None, user_id=user_id, is_admin=is_admin)
+            else:
+                if client.connected and not client.active_session_id:
+                    try:
+                        await client.new_session()
+                    except Exception as exc:
+                        await send_json({"type": "error", "error": str(exc)})
+                snap = client.snapshot()
 
-            snap = client.snapshot()
             snap["login"] = login_mgr.snapshot()
             snap["isAdmin"] = is_admin
             await send_json({"type": "state_sync", "state": snap})
+            unsubscribe = _subscribe_for_mode(bool(app["per_user_state"]["active"]))
 
             async for msg in ws:
                 if msg.type == WSMsgType.TEXT:
@@ -517,7 +647,11 @@ def create_app(
                         data,
                         settings_mgr,
                         on_addon_updated=lambda: enforce_access_policy(force_refresh=True),
+                        user_id=user_id,
                         is_admin=is_admin,
+                        per_user_state=app["per_user_state"],
+                        get_user_sid=_get_user_sid,
+                        set_user_sid=_set_user_sid,
                     )
                 elif msg.type == WSMsgType.ERROR:
                     logger.warning("WebSocket closed with error: %s", ws.exception())
@@ -663,9 +797,17 @@ async def _dispatch_ws_command(
     data: dict[str, Any],
     settings_mgr: SettingsManager | None = None,
     on_addon_updated: Any = None,
+    *,
+    user_id: str | None = None,
     is_admin: bool = True,
+    per_user_state: dict[str, Any] | None = None,
+    get_user_sid: Any = None,
+    set_user_sid: Any = None,
 ) -> None:
     cmd = data.get("type")
+    per_user = bool((per_user_state or {}).get("active"))
+    uid_scope: str | None = (user_id or "") if per_user else None
+    cur_sid: str | None = get_user_sid() if (per_user and get_user_sid is not None) else None
     try:
         if not is_admin:
             if (
@@ -688,7 +830,14 @@ async def _dispatch_ws_command(
             )
             return
         if cmd == "sync":
-            snap = client.snapshot()
+            if per_user:
+                if cur_sid and not client.can_access_session(cur_sid, user_id=uid_scope, is_admin=is_admin):
+                    cur_sid = None
+                    if set_user_sid is not None:
+                        set_user_sid(None)
+                snap = client.snapshot(session_id=cur_sid, user_id=uid_scope, is_admin=is_admin)
+            else:
+                snap = client.snapshot()
             snap["login"] = login_mgr.snapshot()
             snap["isAdmin"] = is_admin
             await send_json({"type": "state_sync", "state": snap})
@@ -698,7 +847,16 @@ async def _dispatch_ws_command(
             async def _on_login_success() -> None:
                 client.auth_required = False
                 await client.restart()
-                await client.new_session()
+                if per_user:
+                    created = await client.new_session(user_id=uid_scope, is_admin=is_admin)
+                    new_sid = created.get("sessionId") or created.get("activeSessionId")
+                    if set_user_sid is not None:
+                        set_user_sid(new_sid)
+                    created["login"] = login_mgr.snapshot()
+                    created["isAdmin"] = is_admin
+                    await send_json({"type": "state_sync", "state": created})
+                else:
+                    await client.new_session()
 
             asyncio.create_task(
                 login_mgr.submit_code(
@@ -711,30 +869,94 @@ async def _dispatch_ws_command(
         elif cmd == "cancel_login":
             await login_mgr.cancel(broadcast_all)
         elif cmd == "list_sessions":
-            sessions = await client.list_sessions()
+            if per_user:
+                sessions = await client.list_sessions(user_id=uid_scope, is_admin=is_admin)
+            else:
+                sessions = await client.list_sessions()
             await send_json({"type": "sessions_list", "sessions": sessions})
         elif cmd == "new_session":
-            await client.new_session(mode_id=data.get("modeId"))
+            if per_user:
+                snap = await client.new_session(
+                    mode_id=data.get("modeId"),
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+                new_sid = snap.get("sessionId") or snap.get("activeSessionId")
+                if set_user_sid is not None:
+                    set_user_sid(new_sid)
+                snap["login"] = login_mgr.snapshot()
+                snap["isAdmin"] = is_admin
+                await send_json({"type": "state_sync", "state": snap})
+            else:
+                await client.new_session(mode_id=data.get("modeId"))
         elif cmd == "load_session":
             sid = data.get("sessionId")
             if not sid:
                 await send_json({"type": "error", "error": "Missing sessionId"})
                 return
-            await client.load_session(sid, title=data.get("title"))
+            if per_user:
+                snap = await client.load_session(
+                    sid,
+                    title=data.get("title"),
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+                if set_user_sid is not None:
+                    set_user_sid(sid)
+                snap["login"] = login_mgr.snapshot()
+                snap["isAdmin"] = is_admin
+                await send_json({"type": "state_sync", "state": snap})
+            else:
+                await client.load_session(sid, title=data.get("title"))
         elif cmd == "delete_session":
             sid = str(data.get("sessionId") or "").strip()
             if not sid:
                 await send_json({"type": "error", "error": "Missing sessionId"})
                 return
-            sessions = await client.delete_session(sid)
-            await send_json({"type": "session_deleted", "sessionId": sid, "sessions": sessions})
+            if per_user:
+                sessions = await client.delete_session(sid, user_id=uid_scope, is_admin=is_admin)
+                await send_json({"type": "session_deleted", "sessionId": sid, "sessions": sessions})
+                if cur_sid == sid:
+                    next_sid = str(sessions[0].get("sessionId") or "").strip() or None if sessions else None
+                    if next_sid:
+                        snap = await client.load_session(
+                            next_sid,
+                            title=sessions[0].get("title"),
+                            user_id=uid_scope,
+                            is_admin=is_admin,
+                        )
+                        if set_user_sid is not None:
+                            set_user_sid(next_sid)
+                    else:
+                        try:
+                            snap = await client.new_session(user_id=uid_scope, is_admin=is_admin)
+                            if set_user_sid is not None:
+                                set_user_sid(snap.get("sessionId") or snap.get("activeSessionId"))
+                        except PermissionError:
+                            if set_user_sid is not None:
+                                set_user_sid(None)
+                            snap = client.snapshot(session_id=None, user_id=uid_scope, is_admin=is_admin)
+                    snap["login"] = login_mgr.snapshot()
+                    snap["isAdmin"] = is_admin
+                    await send_json({"type": "state_sync", "state": snap})
+            else:
+                sessions = await client.delete_session(sid)
+                await send_json({"type": "session_deleted", "sessionId": sid, "sessions": sessions})
         elif cmd == "pin_session":
             sid = str(data.get("sessionId") or "").strip()
             if not sid:
                 await send_json({"type": "error", "error": "Missing sessionId"})
                 return
             pinned = bool(data.get("pinned", True))
-            sessions = await client.pin_session(sid, pinned=pinned)
+            if per_user:
+                sessions = await client.pin_session(
+                    sid,
+                    pinned=pinned,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                sessions = await client.pin_session(sid, pinned=pinned)
             await send_json({"type": "session_pinned", "sessionId": sid, "pinned": pinned, "sessions": sessions})
         elif cmd == "rename_session":
             sid = str(data.get("sessionId") or "").strip()
@@ -742,82 +964,240 @@ async def _dispatch_ws_command(
                 await send_json({"type": "error", "error": "Missing sessionId"})
                 return
             new_title = str(data.get("title") or "")
-            sessions = await client.rename_session(sid, title=new_title)
+            if per_user:
+                sessions = await client.rename_session(
+                    sid,
+                    title=new_title,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                sessions = await client.rename_session(sid, title=new_title)
             await send_json({"type": "session_renamed", "sessionId": sid, "title": new_title.strip(), "sessions": sessions})
         elif cmd == "load_older_history":
             before_offset = int(data.get("beforeOffset") or 0)
-            page = client.get_older_history(before_offset)
+            if per_user:
+                page = client.get_older_history(
+                    before_offset,
+                    session_id=cur_sid,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                page = client.get_older_history(before_offset)
             await send_json({"type": "older_history", **page})
         elif cmd == "run_local_command":
             sub = str(data.get("command") or "").strip().lower()
             if not sub:
                 await send_json({"type": "error", "error": "Missing command"})
                 return
-            result = await client.run_cli_info(sub)
+            if per_user:
+                result = await client.run_cli_info(
+                    sub,
+                    session_id=cur_sid,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                result = await client.run_cli_info(sub)
             await send_json({"type": "local_command_result", **result})
         elif cmd == "list_artifacts":
-            sid = str(data.get("sessionId") or "").strip() or None
-            result = client.list_artifacts(session_id=sid)
+            raw_sid = str(data.get("sessionId") or "").strip()
+            if per_user:
+                target_sid = raw_sid or cur_sid
+                result = client.list_artifacts(
+                    session_id=target_sid,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                result = client.list_artifacts(session_id=raw_sid or None)
             await send_json({"type": "artifacts_list", **result})
         elif cmd == "get_artifact":
             name = str(data.get("name") or "").strip()
             if not name:
                 await send_json({"type": "error", "error": "Missing artifact name"})
                 return
-            sid = str(data.get("sessionId") or "").strip() or None
-            result = client.read_artifact(name=name, session_id=sid)
+            raw_sid = str(data.get("sessionId") or "").strip()
+            if per_user:
+                target_sid = raw_sid or cur_sid
+                result = client.read_artifact(
+                    name=name,
+                    session_id=target_sid,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                result = client.read_artifact(name=name, session_id=raw_sid or None)
             await send_json({"type": "artifact_content", "artifact": result})
         elif cmd == "prompt":
-            res = await client.send_prompt(
-                text=str(data.get("text") or ""),
-                images=data.get("images") or [],
-            )
+            if per_user:
+                target_sid = cur_sid
+                explicit_sid = str(data.get("sessionId") or "").strip()
+                if explicit_sid:
+                    client.require_session_access(explicit_sid, user_id=uid_scope, is_admin=is_admin)
+                    target_sid = explicit_sid
+                elif not target_sid:
+                    created = await client.new_session(user_id=uid_scope, is_admin=is_admin)
+                    target_sid = created.get("sessionId") or created.get("activeSessionId")
+                    if set_user_sid is not None:
+                        set_user_sid(target_sid)
+                    created["login"] = login_mgr.snapshot()
+                    created["isAdmin"] = is_admin
+                    await send_json({"type": "state_sync", "state": created})
+                res = await client.send_prompt(
+                    text=str(data.get("text") or ""),
+                    images=data.get("images") or [],
+                    session_id=target_sid,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+                if res.get("sessionId") and set_user_sid is not None and res["sessionId"] != _get_sid_safe(get_user_sid):
+                    set_user_sid(res["sessionId"])
+            else:
+                res = await client.send_prompt(
+                    text=str(data.get("text") or ""),
+                    images=data.get("images") or [],
+                )
             if res.get("queued"):
                 await send_json({"type": "prompt_queued", "id": res.get("id")})
         elif cmd == "remove_queued_prompt":
-            await client.remove_queued_prompt(item_id=data.get("id"))
+            if per_user:
+                await client.remove_queued_prompt(
+                    item_id=data.get("id"),
+                    session_id=str(data.get("sessionId") or "").strip() or cur_sid,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                await client.remove_queued_prompt(item_id=data.get("id"))
         elif cmd == "cancel":
-            await client.cancel_turn()
+            if per_user:
+                await client.cancel_turn(
+                    session_id=str(data.get("sessionId") or "").strip() or cur_sid,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                await client.cancel_turn()
         elif cmd == "btw_ask":
             question = str(data.get("question") or "").strip()
             if not question:
                 await send_json({"type": "error", "error": "Usage: /btw <question>"})
                 return
-            await client.start_btw(question)
+            if per_user:
+                target_sid = cur_sid
+                if not target_sid:
+                    created = await client.new_session(user_id=uid_scope, is_admin=is_admin)
+                    target_sid = created.get("sessionId") or created.get("activeSessionId")
+                    if set_user_sid is not None:
+                        set_user_sid(target_sid)
+                    created["login"] = login_mgr.snapshot()
+                    created["isAdmin"] = is_admin
+                    await send_json({"type": "state_sync", "state": created})
+                await client.start_btw(
+                    question,
+                    session_id=target_sid,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                await client.start_btw(question)
         elif cmd == "btw_cancel":
             btw_id = str(data.get("btwId") or "").strip() or None
-            await client.cancel_btw(btw_id)
+            if per_user:
+                await client.cancel_btw(
+                    btw_id,
+                    session_id=cur_sid,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                await client.cancel_btw(btw_id)
         elif cmd == "btw_promote":
             btw_id = str(data.get("btwId") or "").strip()
             if not btw_id:
                 await send_json({"type": "error", "error": "Missing btwId"})
                 return
-            res = await client.promote_btw(btw_id)
-            await broadcast_all({"type": "sessions_list", "sessions": res["sessions"]})
+            if per_user:
+                res = await client.promote_btw(btw_id, user_id=uid_scope, is_admin=is_admin)
+                if set_user_sid is not None:
+                    set_user_sid(res["sessionId"])
+                snap = res["snapshot"]
+                snap["login"] = login_mgr.snapshot()
+                snap["isAdmin"] = is_admin
+                await send_json({"type": "state_sync", "state": snap})
+            else:
+                res = await client.promote_btw(btw_id)
+                await broadcast_all({"type": "sessions_list", "sessions": res["sessions"]})
             await send_json({"type": "btw_promoted", "btwId": btw_id, "sessionId": res["sessionId"]})
         elif cmd == "permission_response":
-            ok = await client.respond_permission(
-                request_id=str(data.get("requestId") or ""),
-                option_id=data.get("optionId"),
-                cancelled=bool(data.get("cancelled", False)),
-            )
+            if per_user:
+                ok = await client.respond_permission(
+                    request_id=str(data.get("requestId") or ""),
+                    option_id=data.get("optionId"),
+                    cancelled=bool(data.get("cancelled", False)),
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                ok = await client.respond_permission(
+                    request_id=str(data.get("requestId") or ""),
+                    option_id=data.get("optionId"),
+                    cancelled=bool(data.get("cancelled", False)),
+                )
             if not ok:
                 await send_json({"type": "error", "error": "Permission request already resolved or expired"})
         elif cmd == "set_mode":
-            await client.set_mode(str(data.get("modeId") or "default"))
+            if per_user:
+                await client.set_mode(
+                    str(data.get("modeId") or "default"),
+                    session_id=cur_sid,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                await client.set_mode(str(data.get("modeId") or "default"))
         elif cmd == "set_config":
-            await client.set_config_option(
-                config_id=str(data.get("configId") or ""),
-                value=str(data.get("value") or ""),
-            )
+            if per_user:
+                await client.set_config_option(
+                    config_id=str(data.get("configId") or ""),
+                    value=str(data.get("value") or ""),
+                    session_id=cur_sid,
+                    user_id=uid_scope,
+                    is_admin=is_admin,
+                )
+            else:
+                await client.set_config_option(
+                    config_id=str(data.get("configId") or ""),
+                    value=str(data.get("value") or ""),
+                )
         elif cmd == "restart_acp":
             await client.restart()
-            await client.new_session()
+            if per_user:
+                created = await client.new_session(user_id=uid_scope, is_admin=is_admin)
+                new_sid = created.get("sessionId") or created.get("activeSessionId")
+                if set_user_sid is not None:
+                    set_user_sid(new_sid)
+                created["login"] = login_mgr.snapshot()
+                created["isAdmin"] = is_admin
+                await send_json({"type": "state_sync", "state": created})
+            else:
+                await client.new_session()
         else:
             await send_json({"type": "error", "error": f"Unknown command: {cmd}"})
     except Exception as exc:
         logger.warning("WS command %s error: %s", cmd, exc)
         await send_json({"type": "error", "error": str(exc)})
+
+
+def _get_sid_safe(get_user_sid: Any) -> str | None:
+    if get_user_sid is None:
+        return None
+    try:
+        return get_user_sid()
+    except Exception:
+        return None
 
 
 async def _handle_settings_command(
@@ -844,7 +1224,10 @@ async def _handle_settings_command(
                 await mgr.update_addon_options(patch)
                 if on_addon_updated is not None:
                     await on_addon_updated()
-                message = "Saved. Restart the add-on to apply."
+                if patch and set(patch.keys()).issubset({"per_user_chats", "allowed_non_admin_users"}):
+                    message = "Saved and applied."
+                else:
+                    message = "Saved. Restart the add-on to apply."
             else:
                 raise SettingsError(f"Unknown settings scope: {scope}")
         elif cmd == "settings_action":
