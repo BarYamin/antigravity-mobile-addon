@@ -22,6 +22,8 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
+from app_integrations import AppIntegrationManager, validate_allowed_apps, validate_app_slug
+
 logger = logging.getLogger("antigravity.settings")
 
 _BEARER_TOKEN_RE = re.compile(r"(?i)(Bearer\s+)[^\s\"']+")
@@ -45,6 +47,7 @@ ADDON_OPTION_TYPES: dict[str, Any] = {
     "enable_ha_mcp": bool,
     "enable_terminal_tab": bool,
     "allowed_non_admin_users": list,
+    "allowed_apps": list,
     "per_user_chats": bool,
     "gemini_api_key": str,
 }
@@ -163,6 +166,7 @@ class SettingsManager:
         supervisor_token: str | None = None,
         runner: Runner | None = None,
         http_post: HttpPoster | None = None,
+        app_mgr: AppIntegrationManager | None = None,
     ) -> None:
         self.home = Path(home) if home is not None else Path(os.environ.get("HOME") or Path.home())
         self.options_path = Path(options_path)
@@ -176,6 +180,11 @@ class SettingsManager:
         )
         self._runner = runner or self._default_runner
         self._http_post = http_post or self._default_http_post
+        self.app_mgr = app_mgr or AppIntegrationManager(
+            config_dir=self.config_dir,
+            supervisor_url=self.supervisor_url,
+            supervisor_token=self.supervisor_token,
+        )
         self._lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
@@ -293,6 +302,15 @@ class SettingsManager:
             logger.warning("Could not read add-on options %s: %s", self.options_path, exc)
             return {}
 
+    def allowed_apps(self) -> list[str]:
+        raw = self._read_options_raw().get("allowed_apps")
+        if not isinstance(raw, list):
+            return []
+        try:
+            return validate_allowed_apps(raw)
+        except ValueError:
+            return []
+
     def addon_options(self) -> dict[str, Any]:
         raw = self._read_options_raw()
         out: dict[str, Any] = {}
@@ -329,7 +347,14 @@ class SettingsManager:
                 if key == "working_directory" and not value.startswith("/"):
                     raise SettingsError("working_directory must be an absolute path")
             elif kind is list:
-                if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                if key == "allowed_apps":
+                    try:
+                        value = validate_allowed_apps(value)
+                    except ValueError as exc:
+                        raise SettingsError(str(exc)) from exc
+                elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+                    value = [item.strip() for item in value if item.strip()]
+                else:
                     raise SettingsError(f"{key} must be a list of strings")
             elif isinstance(kind, tuple):
                 if value not in kind:
@@ -603,7 +628,44 @@ class SettingsManager:
                 await self.restart_addon()
                 return "Restarting the add-on"
 
+            if action == "app_toggle":
+                try:
+                    slug = validate_app_slug(args.get("slug"))
+                except ValueError as exc:
+                    raise SettingsError(str(exc)) from exc
+                enabled = bool(args.get("enabled"))
+                current = self.allowed_apps()
+                if enabled:
+                    next_allowed = current if slug in current else [*current, slug]
+                else:
+                    next_allowed = [s for s in current if s != slug]
+                await self.update_addon_options({"allowed_apps": next_allowed})
+                sync_res = await self.app_mgr.sync_app_mcp(slug, enabled)
+                verb = "Enabled" if enabled else "Disabled"
+                detail = str(sync_res.get("detail") or "").strip()
+                if sync_res.get("changed"):
+                    return f"{verb} {slug}. {detail} Restart agy to apply."
+                if detail:
+                    return f"{verb} {slug}. {detail}"
+                return f"{verb} {slug}."
+
+            if action == "app_sync_mcp":
+                try:
+                    slug = validate_app_slug(args.get("slug"))
+                except ValueError as exc:
+                    raise SettingsError(str(exc)) from exc
+                if slug not in self.allowed_apps():
+                    raise SettingsError(f"Enable {slug} in Connected apps first")
+                sync_res = await self.app_mgr.sync_app_mcp(slug, True)
+                detail = str(sync_res.get("detail") or f"No MCP endpoint found on {slug} (/api/mcp or /mcp).")
+                if sync_res.get("changed"):
+                    return f"{detail} Restart agy to apply."
+                return detail
+
         raise SettingsError(f"Unknown action: {action}")
+
+    async def apps(self) -> list[dict[str, Any]]:
+        return await self.app_mgr.list_apps(self.allowed_apps())
 
     # ------------------------------------------------------------------
     # Snapshot for the UI
@@ -619,12 +681,13 @@ class SettingsManager:
                 errors[key] = str(exc)[:500]
                 return default
 
-        version, mcp, plugins, convs, remote = await asyncio.gather(
+        version, mcp, plugins, convs, remote, apps = await asyncio.gather(
             safe("version", self.cli_version(), ""),
             safe("mcp", self.mcp_servers(), []),
             safe("plugins", self.plugins(), []),
             safe("conversations", self.conversations(), {"count": 0, "size": ""}),
             safe("remote", self.remote_control(), {"active": False, "status": "unknown", "instance": ""}),
+            safe("apps", self.apps(), []),
         )
         try:
             agy = self.agy_settings()
@@ -634,6 +697,7 @@ class SettingsManager:
         return {
             "agy": agy,
             "addon": self.addon_options(),
+            "apps": apps,
             "harness": self.harness(),
             "version": version,
             "mcp": mcp,

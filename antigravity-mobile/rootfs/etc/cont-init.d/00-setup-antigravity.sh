@@ -230,6 +230,16 @@ case "${MCP_STATUS}" in
         ;;
 esac
 
+# 3c. Auto-wire MCP servers for enabled Connected Apps (opt-in via allowed_apps)
+if [ -f /opt/antigravity-mobile/app_integrations.py ]; then
+    APP_MCP_OUT=$(python3 /opt/antigravity-mobile/app_integrations.py --sync 2>/dev/null || true)
+    if [ -n "${APP_MCP_OUT}" ]; then
+        while IFS= read -r line; do
+            [ -n "${line}" ] && bashio::log.info "Connected app MCP: ${line}"
+        done <<< "${APP_MCP_OUT}"
+    fi
+fi
+
 # 4. Environment configuration shared by web ACP server & fallback terminal
 GEMINI_API_KEY_VAL=$(bashio::config 'gemini_api_key')
 AUTO_BACKUP_VAL=$(bashio::config 'auto_backup_before_edit')
