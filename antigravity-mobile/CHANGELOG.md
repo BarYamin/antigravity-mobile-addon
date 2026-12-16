@@ -2,6 +2,25 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.7.0
+- **Side Questions (`/btw`) via Native ACP `session/fork`**:
+  - Ask quick read-only side questions with `/btw <question>` at any time — including mid-turn while the main agent is working — without interrupting the active turn or adding anything to main chat history
+  - Added a mobile-first dismissible `/btw` card docked above the composer (`static/js/btw.js`) with live streaming Markdown, collapsible tool summaries, **Stop**, **Copy**, **`‹ / ›`** history cycling per chat, bare `/btw` to reopen the last answer, **`Esc`** to stop/dismiss, and **"Continue as Chat →"** to promote a completed fork into a regular conversation
+  - Auto-denies approval-requiring tool prompts inside `/btw` (`reject_once` / `cancelled`) so read-only allowed tools run seamlessly without popping competing permission modals mid-turn, and keeps unpromoted forks hidden from the sidebar with automatic cleanup
+- **Hybrid ACP `/usage` & Live Session Token Metrics**:
+  - Uses `agy acp`'s native `/usage` command (~5× faster than spawning `agy usage --json`) when ACP is connected, advertises `usage`, and the session is idle — refreshing live `usage_update` context without making a model call or polluting chat history
+  - Added a **This Session** card at the top of the `/usage` modal showing live **Context Window** (`used / size` + color-coded bar) and cumulative **Total tokens**, with automatic fallback to `agy usage --json` when busy or on older `agy` versions
+- **Connected Apps Allowlist, `ha-api app` CLI & Auto-MCP Discovery** ([#8](https://github.com/BarYamin/antigravity-mobile-addon/pull/8) by @domgrimm):
+  - Added a default-off per-app `allowed_apps` allowlist in **Settings → Connected apps** (admin-only), gating `ha-api app <list|info|logs|start|stop|restart>` (with `option_keys`-only info, capped `--tail 200` logs, and token/secret-path redaction)
+  - Auto-discovers and wires MCP servers for enabled Home Assistant apps (ESPHome `/api/mcp`, `ha-mcp` private path from bounded trailing logs, and generic `/api/mcp` or `/mcp` probes on validated internal hostnames), tracking managed entries separately so manually configured MCP servers are preserved
+- **Opt-In Per-User Non-Admin Allowlist & Restrictions** ([#7](https://github.com/BarYamin/antigravity-mobile-addon/pull/7) by @domgrimm):
+  - Added an HA-Configuration-only `allowed_non_admin_users` allowlist (default `[]` = admins only) verified authoritatively via HA Core `config/auth/list` (failing closed when unavailable)
+  - Restricts allowlisted non-admin users from `/terminal` (including live WebSocket revocation), `settings_update`, `settings_action`, `restart_acp`, Google sign-in flows, and `turbo` mode (`set_mode` and `set_config`), with matching UI guards and explicit security warnings
+- **Toggleable Per-User Chat Separation (`per_user_chats`)** ([#9](https://github.com/BarYamin/antigravity-mobile-addon/pull/9) by @domgrimm):
+  - Added a live-applied `per_user_chats` option (default `false`, admin-only) giving each Home Assistant user their own sidebar conversation list, independent per-connection chat views across multiple devices, live streams, `/usage` session metrics, `/btw` side questions, and artifact viewer UI (UI-level conversation separation; legacy unowned chats remain admin-only)
+- **Markdown Nested List Numbering Fix**:
+  - Replaced flat list tracking in `js/markdown.js` with an indentation-aware list stack and `<ol start="N">` support so nested bullet points inside numbered items no longer reset numbering back to `1.`
+
 ## 1.6.0
 - **Conversation Artifact & `scratch/` Downloads (mTLS & Companion App Ready)**:
   - Added 1-tap **Download** buttons in `/artifact` (per-row and viewer toolbar) plus a mobile **Share** button (Web Share API) for saving to Files/Photos

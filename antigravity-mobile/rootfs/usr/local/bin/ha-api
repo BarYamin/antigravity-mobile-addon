@@ -8,6 +8,7 @@ set -e
 
 API_BASE="${HA_API_BASE:-http://supervisor/core/api}"
 SUP_BASE="${HA_SUP_BASE:-http://supervisor}"
+OPTIONS_FILE="${HA_OPTIONS_PATH:-/data/options.json}"
 CACHE_FILE="${HA_CACHE_FILE:-/tmp/ha_entity_cache.tsv}"
 CACHE_TTL_SEC="${HA_CACHE_TTL:-120}"
 
@@ -33,6 +34,18 @@ validate_dotted_id() {
     local label="$2"
     if [[ ! "${val}" =~ ^[a-zA-Z0-9_]+\.[a-zA-Z0-9_]+$ ]]; then
         echo "Error: invalid ${label}: '${val}'" >&2
+        exit 1
+    fi
+}
+
+require_allowed_app() {
+    local slug="$1"
+    if [[ ! "${slug}" =~ ^[a-z0-9][a-z0-9_-]{0,127}$ ]] || [ "${slug}" = "self" ] || [ "${slug}" = "antigravity_mobile" ] || [[ "${slug}" =~ _antigravity_mobile$ ]]; then
+        echo "Error: invalid app slug '${slug}'" >&2
+        exit 1
+    fi
+    if [ ! -f "${OPTIONS_FILE}" ] || ! jq -e --arg s "${slug}" '(.allowed_apps // []) | index($s) != null' "${OPTIONS_FILE}" >/dev/null 2>&1; then
+        echo "Error: app '${slug}' is not enabled in allowed_apps. Enable it in Settings -> Connected apps." >&2
         exit 1
     fi
 }
@@ -92,6 +105,7 @@ Commands:
   error-log                      Alias for logs
   dashboards                     List Lovelace dashboards and views
   cache [refresh|show]           Inspect or update local entity cache (/tmp/ha_entity_cache.tsv)
+  app <subcommand> [args]        Interact with allowlisted Home Assistant apps (list|info|logs|start|stop|restart)
   raw <GET|POST> <endpoint> [d]  Make a raw request to http://supervisor/core/api/<endpoint>
 
 Examples:
@@ -329,6 +343,71 @@ case "${CMD}" in
                 ;;
             *)
                 echo "Usage: ha-api cache [refresh|show]"
+                ;;
+        esac
+        ;;
+
+    app)
+        SUB="${1:-list}"
+        shift || true
+        case "${SUB}" in
+            list)
+                if [ ! -f "${OPTIONS_FILE}" ]; then
+                    echo "No connected apps enabled. Enable apps in Settings -> Connected apps."
+                    exit 0
+                fi
+                ALLOWED_JSON=$(jq -c '.allowed_apps // []' "${OPTIONS_FILE}" 2>/dev/null || echo '[]')
+                if [ "${ALLOWED_JSON}" = "[]" ]; then
+                    echo "No connected apps enabled. Enable apps in Settings -> Connected apps."
+                    exit 0
+                fi
+                auth_curl "${SUP_BASE}/addons" | jq -r --argjson allowed "${ALLOWED_JSON}" '
+                    .data.addons[]
+                    | select((.slug as $s | $allowed | index($s)) != null)
+                    | "\(.slug)\t\(.state)\t\(.version)\t\(.name)"
+                ' | awk -F'\t' '{ printf "%-32s %-10s %-12s %s\n", $1, $2, $3, $4 }'
+                ;;
+            info)
+                SLUG="${1:?Error: app slug required (e.g. ha-api app info 5c53de3b_esphome)}"
+                require_allowed_app "${SLUG}"
+                auth_curl "${SUP_BASE}/addons/${SLUG}/info" | jq '.data | {slug, name, version, state, hostname, ingress_port, ip_address, url, option_keys: ((.options // {}) | keys)}'
+                ;;
+            logs)
+                SLUG="${1:?Error: app slug required (e.g. ha-api app logs 5c53de3b_esphome)}"
+                shift || true
+                require_allowed_app "${SLUG}"
+                TAIL_LINES=50
+                while [ "$#" -gt 0 ]; do
+                    case "$1" in
+                        --tail|-n)
+                            TAIL_LINES="${2:-50}"
+                            shift 2 || shift
+                            ;;
+                        *)
+                            shift
+                            ;;
+                    esac
+                done
+                if [[ ! "${TAIL_LINES}" =~ ^[0-9]+$ ]] || [ "${TAIL_LINES}" -lt 1 ]; then
+                    echo "Error: --tail must be a positive integer" >&2
+                    exit 1
+                fi
+                if [ "${TAIL_LINES}" -gt 200 ]; then
+                    TAIL_LINES=200
+                fi
+                auth_curl "${SUP_BASE}/addons/${SLUG}/logs" | tail -n "${TAIL_LINES}" | sed -E \
+                    -e 's/([Bb]earer[[:space:]]+)[A-Za-z0-9._~+\/=-]+/\1[REDACTED]/g' \
+                    -e 's/\/private_[A-Za-z0-9_-]{8,}/\/private_[REDACTED]/g' \
+                    -e 's/([?&](token|access_token|api_key|key|secret|password)=)[^&#[:space:]]+/\1[REDACTED]/Ig'
+                ;;
+            start|stop|restart)
+                SLUG="${1:?Error: app slug required (e.g. ha-api app ${SUB} 5c53de3b_esphome)}"
+                require_allowed_app "${SLUG}"
+                auth_curl -X POST "${SUP_BASE}/addons/${SLUG}/${SUB}" | jq -c .
+                ;;
+            *)
+                echo "Usage: ha-api app <list|info <slug>|logs <slug> [--tail N]|start <slug>|stop <slug>|restart <slug>>" >&2
+                exit 1
                 ;;
         esac
         ;;

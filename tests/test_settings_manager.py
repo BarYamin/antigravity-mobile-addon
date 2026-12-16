@@ -13,6 +13,7 @@ from pathlib import Path
 APP_DIR = Path(__file__).resolve().parents[1] / "antigravity-mobile" / "app"
 sys.path.insert(0, str(APP_DIR))
 
+from app_integrations import AppIntegrationManager  # noqa: E402
 from settings_manager import SettingsError, SettingsManager, _mask_url  # noqa: E402
 
 MCP_TABLE = (
@@ -64,6 +65,14 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     def make(self, token: str = "tok") -> SettingsManager:
+        async def fake_get(_path: str) -> tuple[int, dict]:
+            return (200, {"data": {"addons": []}})
+
+        app_mgr = AppIntegrationManager(
+            config_dir=self.home / ".gemini" / "config",
+            supervisor_token=token,
+            http_get=fake_get,
+        )
         return SettingsManager(
             home=self.home,
             options_path=self.options,
@@ -71,6 +80,7 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
             supervisor_token=token,
             runner=self.runner,
             http_post=self.poster,
+            app_mgr=app_mgr,
         )
 
     # -- settings.json -----------------------------------------------------
@@ -138,6 +148,8 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
             await mgr.update_addon_options({"allow_turbo_mode": True})
         with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"enable_terminal_tab": False})
+        with self.assertRaises(SettingsError):
+            await mgr.update_addon_options({"allowed_non_admin_users": ["alice"]})
         with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"unknown": True})
         with self.assertRaises(SettingsError):

@@ -10,6 +10,7 @@
     session: "This chat",
     permissions: "Permissions",
     integrations: "Integrations",
+    apps: "Connected apps",
     account: "Account & system",
   };
 
@@ -189,6 +190,10 @@
     }
 
     function agyUpdate(patch) {
+      if (state.isAdmin === false) {
+        showToast("Administrator access required.");
+        return;
+      }
       const d = sData();
       if (d.agy) Object.assign(d.agy, patch);
       const keys = Object.keys(patch || {});
@@ -200,6 +205,10 @@
     }
 
     function addonUpdate(patch) {
+      if (state.isAdmin === false) {
+        showToast("Administrator access required.");
+        return;
+      }
       const d = sData();
       if (d.addon) Object.assign(d.addon, patch);
       sendWS({ type: "settings_update", scope: "addon", patch });
@@ -207,7 +216,12 @@
     }
 
     function settingsAction(action, args = {}) {
-      state.settings.busy[action + ":" + (args.name || "")] = true;
+      if (state.isAdmin === false) {
+        showToast("Administrator access required.");
+        return;
+      }
+      const key = args.name || args.slug || "";
+      state.settings.busy[action + ":" + key] = true;
       state.settings.confirmKey = null;
       sendWS({ type: "settings_action", action, args });
       renderSettings();
@@ -437,6 +451,20 @@
             btn("Restart add-on", () => settingsAction("addon_restart"), { busy: isBusy("addon_restart") })
           )
         );
+      } else if (state.settings.mcpChanged) {
+        out.push(
+          h(
+            "div",
+            { class: "set-notice" },
+            h("span", { text: "MCP configuration updated. Restart agy to connect." }),
+            btn("Restart agy", () => {
+              state.settings.mcpChanged = false;
+              showToast("Restarting agy…");
+              sendWS({ type: "restart_acp" });
+              renderSettings();
+            })
+          )
+        );
       } else if (state.settings.agyChanged) {
         out.push(
           h(
@@ -445,6 +473,7 @@
             h("span", { text: "Saved to settings.json. Restart agy to apply it to running chats." }),
             btn("Restart agy", () => {
               state.settings.agyChanged = false;
+              state.settings.mcpChanged = false;
               showToast("Restarting agy…");
               sendWS({ type: "restart_acp" });
               renderSettings();
@@ -474,6 +503,7 @@
         session: renderSettingsSession,
         permissions: renderSettingsPermissions,
         integrations: renderSettingsIntegrations,
+        apps: renderSettingsApps,
         account: renderSettingsAccount,
       };
       const body = h("div", { class: "set-page" }, noticeBlock(), (builders[page] || renderSettingsIndex)());
@@ -514,9 +544,12 @@
       const addon = d.addon || {};
       const c = getSessionControls();
       const pct = contextPercent();
-      const addonLocked = !addon.available;
+      const readOnlyNonAdmin = state.isAdmin === false;
+      const addonLocked = !addon.available || readOnlyNonAdmin;
       const mcp = d.mcp || [];
       const mcpOn = mcp.filter((m) => m.enabled).length;
+      const apps = d.apps || [];
+      const appsOn = apps.filter((a) => a.enabled).length;
       const harness = d.harness || {};
       const conv = d.conversations || {};
 
@@ -525,17 +558,26 @@
         { class: "set-status" },
         h("span", { class: "conn-dot " + (state.acpConnected ? "online" : "offline"), "aria-hidden": "true" }),
         h("span", { class: "set-status-text", text: `agy ${d.version || state.agentVersion || ""} · ${state.acpConnected ? "connected" : "not connected"}` }),
-        btn("Restart agy", () => {
-          state.settings.agyChanged = false;
-          showToast("Restarting agy…");
-          sendWS({ type: "restart_acp" });
-        })
+        readOnlyNonAdmin
+          ? null
+          : btn("Restart agy", () => {
+              state.settings.agyChanged = false;
+              state.settings.mcpChanged = false;
+              showToast("Restarting agy…");
+              sendWS({ type: "restart_acp" });
+            })
       );
 
-      const modeOptions = ["default", "accept-edits", "auto", "plan"].concat(addon.allow_turbo_mode ? ["turbo"] : []);
+      const allowedList = Array.isArray(addon.allowed_non_admin_users) ? addon.allowed_non_admin_users : [];
+      const modeOptions = ["default", "accept-edits", "auto", "plan"].concat(
+        addon.allow_turbo_mode && !readOnlyNonAdmin ? ["turbo"] : []
+      );
 
       return [
         status,
+        readOnlyNonAdmin
+          ? setNote("Signed in as a non-admin Home Assistant user. Add-on options, settings updates, Turbo mode, account login, and Terminal access require an administrator.")
+          : null,
         loadingNote(),
         setHeader("This chat", "session/set_config_option"),
         setGroup(
@@ -549,10 +591,10 @@
         setGroup(
           linkRow("Default model", agy.model || "agy default", "session", "model"),
           toggleRow("Fast responses", "runningLightSpeed", agy.runningLightSpeed === "fast", (on) =>
-            agyUpdate({ runningLightSpeed: on ? "fast" : "" })
+            agyUpdate({ runningLightSpeed: on ? "fast" : "" }), { disabled: readOnlyNonAdmin }
           ),
           toggleRow("Access outside workspace", "allowNonWorkspaceAccess", Boolean(agy.allowNonWorkspaceAccess), (on) =>
-            agyUpdate({ allowNonWorkspaceAccess: on })
+            agyUpdate({ allowNonWorkspaceAccess: on }), { disabled: readOnlyNonAdmin }
           ),
           linkRow("Working directory", addon.working_directory || state.workingDir || "/homeassistant", "permissions", "working_directory"),
           linkRow("Extra directories", String((agy.additionalDirectories || []).length), "permissions", "additionalDirectories"),
@@ -569,6 +611,7 @@
 
         setHeader("Integrations"),
         setGroup(
+          linkRow("Connected apps", appsOn ? `${appsOn} on · ${apps.length} installed` : apps.length ? `0 on · ${apps.length} installed` : "None", "apps"),
           linkRow("MCP servers", mcp.length ? `${mcpOn} on · ${mcp.length - mcpOn} off` : "None", "integrations"),
           linkRow("Plugins", `${(d.plugins || []).length} installed`, "integrations"),
           linkRow("Skills", String((harness.skills || []).length), "integrations"),
@@ -597,12 +640,20 @@
           toggleRow("Safety and validation hooks", "enable_safety_hooks", addon.enable_safety_hooks !== false, (on) => addonUpdate({ enable_safety_hooks: on }), { disabled: addonLocked }),
           toggleRow("Back up YAML before edits", "auto_backup_before_edit", addon.auto_backup_before_edit !== false, (on) => addonUpdate({ auto_backup_before_edit: on }), { disabled: addonLocked }),
           toggleRow("Connect Home Assistant MCP", "enable_ha_mcp", addon.enable_ha_mcp !== false, (on) => addonUpdate({ enable_ha_mcp: on }), { disabled: addonLocked }),
+          valueRow(
+            "Non-admin access",
+            allowedList.length ? `${allowedList.length} allowed · HA config` : "Admins only · HA config",
+            "allowed_non_admin_users"
+          ),
+          toggleRow("Per-user chats", "per_user_chats", addon.per_user_chats === true, (on) => addonUpdate({ per_user_chats: on }), { disabled: addonLocked }),
           valueRow("Terminal tab", addon.enable_terminal_tab === false ? "Off · HA config" : "On · HA config", "enable_terminal_tab")
         ),
         setNote(
-          addonLocked
+          readOnlyNonAdmin
+            ? "Add-on configuration is managed by a Home Assistant administrator in Settings → Apps → Antigravity Mobile → Configuration."
+            : addonLocked
             ? "Add-on options can only be changed when this runs as a Home Assistant add-on."
-            : "Add-on options take effect after the add-on restarts. Turbo mode and Terminal tab are managed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."
+            : "Per-user chats applies immediately as UI conversation separation (not container isolation); most other add-on options take effect after restart. Non-admin allowlist, Turbo mode, and Terminal tab are managed in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration."
         ),
 
         setHeader("Account & system"),
@@ -623,7 +674,7 @@
         h(
           "div",
           { class: "set-actions" },
-          btn("Open terminal", openTerminalView),
+          readOnlyNonAdmin ? null : btn("Open terminal", openTerminalView),
           btn("Slash commands", () => renderHelpModal())
         ),
       ];
@@ -646,8 +697,19 @@
       const modeRows = c.modeOptions.map((m) =>
         radioRow(m.name, m.description || MODE_DESCRIPTIONS[m.value] || "", m.value, m.value === c.effectiveMode, () => setSessionMode(m.value))
       );
-      if (!state.allowTurbo) {
-        modeRows.push(radioRow("Turbo", "Skips every permission prompt. Enable allow_turbo_mode in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration.", "turbo", false, null, { disabled: true }));
+      if (!state.allowTurbo || state.isAdmin === false) {
+        modeRows.push(
+          radioRow(
+            "Turbo",
+            state.isAdmin === false
+              ? "Turbo mode is restricted to Home Assistant administrators."
+              : "Skips every permission prompt. Enable allow_turbo_mode in Home Assistant: Settings → Apps → Antigravity Mobile → Configuration.",
+            "turbo",
+            false,
+            null,
+            { disabled: true }
+          )
+        );
       }
       const pct = contextPercent();
       const activeName = c.activeModel ? c.activeModel.name : "";
@@ -852,11 +914,17 @@
       };
 
       const addon = d.addon || {};
+      const apps = d.apps || [];
+      const appsOn = apps.filter((a) => a.enabled).length;
       const skills = harness.skills || [];
       const hooks = harness.hooks || [];
 
       return [
         loadingNote(),
+        setHeader("Connected apps", "allowed_apps"),
+        setGroup(
+          linkRow("Manage Home Assistant apps", appsOn ? `${appsOn} on · ${apps.length} installed` : `${apps.length} installed`, "apps")
+        ),
         setHeader("MCP servers", "agy mcp"),
         setGroup(mcpRows),
         errors.mcp ? setNote(errors.mcp, "error") : null,
@@ -908,6 +976,79 @@
       ];
     }
 
+    function renderSettingsApps() {
+      const d = sData();
+      const addon = d.addon || {};
+      const apps = d.apps || [];
+      const errors = d.errors || {};
+      const readOnlyNonAdmin = state.isAdmin === false;
+      const addonLocked = !addon.available || readOnlyNonAdmin;
+
+      const appRows = apps.map((app) => {
+        const parts = [app.state === "started" ? "running" : app.state || "unknown"];
+        if (app.version) parts.push("v" + app.version);
+        if (app.mcp) {
+          if (app.enabled && app.mcp.wired) parts.push(`MCP wired (${app.mcp.name})`);
+          else if (app.enabled) parts.push(`MCP not wired (${app.mcp.name})`);
+          else parts.push(`auto-wires ${app.mcp.name} MCP`);
+        }
+        return h(
+          "div",
+          { class: "set-row" },
+          labelBlock(app.name, app.slug, parts.join(" · ")),
+          app.enabled && (!app.mcp || !app.mcp.wired) && (app.mcp || app.state === "started")
+            ? btn("Check MCP", () => settingsAction("app_sync_mcp", { slug: app.slug }), {
+                cls: "compact",
+                disabled: addonLocked,
+                busy: isBusy("app_sync_mcp", app.slug),
+              })
+            : null,
+          switchEl(
+            app.enabled,
+            `Enable ${app.name}`,
+            (on) => settingsAction("app_toggle", { slug: app.slug, enabled: on }),
+            addonLocked || isBusy("app_toggle", app.slug)
+          )
+        );
+      });
+
+      if (!apps.length) {
+        appRows.push(
+          h("div", {
+            class: "set-row set-empty",
+            text: readOnlyNonAdmin
+              ? "Connected apps are managed by a Home Assistant administrator."
+              : addonLocked
+                ? "Connected apps are only available when running as a Home Assistant add-on."
+                : errors.apps
+                  ? "Could not list installed apps."
+                  : "No other Home Assistant apps installed.",
+          })
+        );
+      }
+
+      return [
+        loadingNote(),
+        setHeader("Home Assistant apps", "default off"),
+        setGroup(appRows),
+        readOnlyNonAdmin
+          ? setNote("Signed in as a non-admin Home Assistant user. Enabling apps or syncing MCP integrations requires an administrator.")
+          : null,
+        errors.apps ? setNote(errors.apps, "error") : null,
+        h(
+          "div",
+          { class: "set-actions" },
+          btn("Refresh apps", () => {
+            showToast("Refreshing apps…");
+            sendWS({ type: "settings_get" });
+          })
+        ),
+        setNote(
+          "All apps start off by default. Enabling an app grants ha-api app access (info, logs, start, stop, restart) and automatically discovers MCP servers: ESPHome Device Builder (/api/mcp), ha-mcp (auto-detected from logs), and a generic /api/mcp or /mcp probe on exposed ports of other enabled apps. Disabling removes managed MCP entries."
+        ),
+      ];
+    }
+
     function renderSettingsAccount() {
       const d = sData();
       const addon = d.addon || {};
@@ -919,24 +1060,33 @@
 
       const usageRows = [];
       if (usage && Array.isArray(usage.groups) && usage.groups.length) {
-        usage.groups.forEach((g) =>
-          (g.buckets || []).forEach((b) => {
+        usage.groups.forEach((g) => {
+          const buckets = Array.isArray(g.buckets) ? g.buckets : [];
+          if (!buckets.length && g.description) {
+            usageRows.push(
+              h("div", { class: "set-row" }, labelBlock(g.name || "Models", null, g.description))
+            );
+            return;
+          }
+          buckets.forEach((b) => {
             const left = Math.max(0, Math.min(100, Math.round(Number(b.remaining_fraction ?? 0) * 100)));
             const label = `${g.name || "Models"} · ${(b.name || b.window || "Limit").replace(/ Limit Remaining$/, "")}`;
+            const resetDesc = b.reset_time ? `Resets ${formatResetTime(b.reset_time)}` : b.reset_text || b.description || "";
             usageRows.push(
               h(
                 "div",
                 { class: "set-row set-meter" },
                 h("div", { class: "set-meter-top" }, h("span", { text: label }), h("span", { class: "set-mono-text muted", text: `${left}% left` })),
                 h("div", { class: "set-bar" }, h("div", { class: "set-bar-fill" + (left <= 20 ? " low" : ""), style: `width:${left}%` })),
-                b.reset_time ? h("span", { class: "set-desc", text: `Resets ${formatResetTime(b.reset_time)}` }) : null
+                resetDesc ? h("span", { class: "set-desc", text: resetDesc }) : null
               )
             );
-          })
-        );
-      } else {
+          });
+        });
+      }
+      if (!usageRows.length) {
         usageRows.push(
-          h("div", { class: "set-row set-empty", text: state.settings.usageLoading ? "Loading usage…" : usage && usage.text ? usage.text : "Usage not loaded." })
+          h("div", { class: "set-row set-empty", text: state.settings.usageLoading ? "Loading usage…" : usage && (usage.description || usage.text) ? (usage.description || usage.text) : "Usage not loaded." })
         );
       }
 

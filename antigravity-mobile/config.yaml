@@ -1,5 +1,5 @@
 name: Antigravity Mobile
-version: "1.6.0"
+version: "1.7.0"
 slug: antigravity_mobile
 url: "https://github.com/BarYamin/antigravity-mobile-addon"
 image: "ghcr.io/baryamin/antigravity-mobile-{arch}"
@@ -14,6 +14,7 @@ ingress: true
 ingress_port: 7681
 panel_icon: mdi:creation
 panel_title: Antigravity
+panel_admin: false
 homeassistant_api: true
 hassio_api: true
 hassio_role: manager
@@ -32,6 +33,9 @@ options:
   auto_backup_before_edit: true
   enable_ha_mcp: true
   enable_terminal_tab: true
+  allowed_non_admin_users: []
+  allowed_apps: []
+  per_user_chats: false
   gemini_api_key: ""
 schema:
   agy_auto_update: bool
@@ -42,4 +46,9 @@ schema:
   auto_backup_before_edit: bool
   enable_ha_mcp: bool
   enable_terminal_tab: bool
+  allowed_non_admin_users:
+    - str
+  allowed_apps:
+    - str
+  per_user_chats: bool
   gemini_api_key: "password?"
