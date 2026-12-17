@@ -125,15 +125,25 @@ jobs:
           WORKDIR="$(mktemp -d)"
           trap 'rm -rf "$WORKDIR"' EXIT
 
-          curl -fsSL "$TARBALL_URL" -o "$WORKDIR/agy.tar.gz"
-          echo "${TARBALL_SHA512}  ${WORKDIR}/agy.tar.gz" | sha512sum -c -
-
-          tar -xzf "$WORKDIR/agy.tar.gz" -C "$WORKDIR"
-          AGY_BIN="$(find "$WORKDIR" -maxdepth 3 -type f -name agy -perm -u+x | head -n 1)"
-          if [ -z "$AGY_BIN" ]; then
-            echo "Could not locate extracted agy executable" >&2
+          case "$TARBALL_URL" in
+            *.tar.gz*)
+              curl -fsSL "$TARBALL_URL" -o "$WORKDIR/agy.tar.gz"
+              echo "${TARBALL_SHA512}  ${WORKDIR}/agy.tar.gz" | sha512sum -c -
+              tar -xzf "$WORKDIR/agy.tar.gz" -C "$WORKDIR"
+              AGY_BIN="$(find "$WORKDIR" -maxdepth 3 -type f \( -name antigravity -o -name agy \) | head -n 1)"
+              ;;
+            *)
+              curl -fsSL "$TARBALL_URL" -o "$WORKDIR/agy"
+              echo "${TARBALL_SHA512}  ${WORKDIR}/agy" | sha512sum -c -
+              AGY_BIN="$WORKDIR/agy"
+              ;;
+          esac
+          if [ -z "${AGY_BIN:-}" ] || [ ! -f "$AGY_BIN" ]; then
+            echo "Could not locate extracted agy/antigravity executable" >&2
+            ls -la "$WORKDIR" >&2
             exit 1
           fi
+          chmod +x "$AGY_BIN"
 
           python3 .github/scripts/probe_agy_upstream.py snapshot \
             --agy "$AGY_BIN" \
