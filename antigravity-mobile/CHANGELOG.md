@@ -2,6 +2,19 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.8.0
+- **PDF, Audio & File Attachments**:
+  - Expanded the paperclip attachment picker (and paste/drag-and-drop) beyond images to accept **PDFs**, **audio clips**, and **UTF-8 text/YAML/JSON/CSV/log/code files** (up to 4 attachments per prompt; 10 MB binary / 512 KB text cap)
+  - Maps attachments to native ACP `1.5.32+` `image`, `audio`, and `resource` (`blob` / `text`) prompt blocks with filename sanitization, MIME validation, attachment preview chips, and compact file badges on user bubbles
+- **Conversation & Per-Message Forking**:
+  - Added **Fork** from the Conversations drawer (clones the active conversation), per-message **`⑂ Fork`** on assistant bubbles (branches from that exact turn via ACP `_meta.jetbrains.air.fork.messageId`), and a `/fork` slash command
+  - Respects `per_user_chats` ownership and switches the requesting device straight into the newly forked chat
+- **Account Tier & Live Header Context `%` Pill**:
+  - Surfaces the authenticated Antigravity account plan (`_meta.antigravity.tier`) in **Settings → Account** (with a safe `https://` *Manage ↗* link) and as a banner in the `/usage` modal
+  - Added a live tappable **`ctx N%`** pill in the chat header (turning amber at ≥60% and red at ≥85% context window usage) that opens `/usage` on tap
+- **Housekeeping**:
+  - Clears stale `/btw` side-question caches and cached account tier metadata on ACP `restart()`
+
 ## 1.7.0
 - **Side Questions (`/btw`) via Native ACP `session/fork`**:
   - Ask quick read-only side questions with `/btw <question>` at any time — including mid-turn while the main agent is working — without interrupting the active turn or adding anything to main chat history

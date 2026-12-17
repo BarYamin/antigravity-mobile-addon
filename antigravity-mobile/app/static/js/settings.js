@@ -1098,6 +1098,9 @@
       const scheme = agy.colorScheme || "dark";
       const schemes = Array.from(new Set(["dark", "light", scheme]));
 
+      const tier = state.accountTier || (usage && usage.tier) || null;
+      const tierUpgrade = tier && typeof tier.upgradeUri === "string" && tier.upgradeUri.startsWith("https://") ? tier.upgradeUri : "";
+
       return [
         loadingNote(),
         setHeader("Account"),
@@ -1110,6 +1113,16 @@
               ? btn("Sign in with Google", startGoogleLogin, { cls: "primary" })
               : confirmBtn("logout", "Sign out", () => settingsAction("logout"), { cls: "compact", busy: isBusy("logout") })
           ),
+          tier && tier.name
+            ? h(
+                "div",
+                { class: "set-row" },
+                labelBlock("Plan", tier.id || null, tier.name),
+                tierUpgrade
+                  ? h("a", { class: "text-btn", href: tierUpgrade, target: "_blank", rel: "noopener noreferrer", text: "Manage ↗" })
+                  : null
+              )
+            : null,
           h(
             "div",
             { class: "set-row set-field" },

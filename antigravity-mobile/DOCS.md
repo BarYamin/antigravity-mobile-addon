@@ -62,12 +62,14 @@ Prebuilt multi-architecture Docker images (**`amd64`** & **`aarch64`**) are publ
 Type `/` (or tap the **`/`** button next to the composer) to open the searchable command menu:
 
 ### Built-In Client & CLI Menus (Zero LLM Tokens)
-- **`/artifact`** (or `/artifact <filename>`) — Browse and preview Markdown, text, and image artifacts produced in the current conversation (tapping artifact `file://` links in chat also opens the viewer directly).
-- **`/usage`** — Opens the live Quota & Usage modal with progress bars and reset timers (powered by `agy usage --json`).
-- **`/settings`** — Opens the full Settings view for `agy` defaults, default-off Home Assistant permission presets, UI appearance themes (`Default` / `Minimal`), opt-in browser voice dictation, MCP/plugin integrations, and add-on options.
+- **`/btw <question>`** — Ask a quick read-only side question in a parallel fork without interrupting the active turn (bare `/btw` reopens the latest answer for the current chat).
+- **`/artifact`** (or `/artifact <filename>`) — Browse, preview, download, and share conversation artifacts and `scratch/` files (tapping artifact `file://` links in chat also opens the viewer directly).
+- **`/usage`** — Opens the live Quota & Usage modal with your Account Plan banner, a **This Session** context window & token card, and model quota bars with reset timers (hybrid ACP-first with `agy usage --json` fallback).
+- **`/settings`** — Opens the full Settings view for `agy` defaults, account plan, default-off Home Assistant permission presets, Connected apps, UI appearance themes (`Default` / `Minimal`), opt-in browser voice dictation, MCP/plugin integrations, and add-on options.
 - **`/model`** — Opens the session settings screen for Model & Thinking Level.
 - **`/mode`** — Opens the session settings screen for Execution Mode.
 - **`/conversations`** — Opens the drawer and focuses the conversation search/switcher.
+- **`/fork`** — Forks the current conversation into a new branch (you can also fork from any specific assistant bubble via its **`⑂ Fork`** button).
 - **`/new`** / **`/clear`** — Starts a fresh conversation.
 - **`/mcp`** — Lists configured MCP servers (`agy mcp list`).
 - **`/plugins`** — Lists installed Antigravity plugins (`agy plugin list`).
@@ -93,7 +95,7 @@ All skills and workflows advertised by `agy acp` (such as `/compact`, `/plan`, `
   - **`● Working`** (blue pulse) — agent is actively processing in the background.
   - **`● Needs input`** (amber pulse) — agent is waiting on an approval prompt or an interactive `ask_question` choice (tap any option button right in chat to reply).
   - **`● Ready`** (green) — a background turn finished while you were viewing another conversation.
-- **Pin, Rename & Delete**: Tap **`⋮`** on any conversation row to **Pin** (`📌`, sorted to the top), **Rename** inline, or **Delete** (2-tap confirmation). Pin and custom title metadata persist in `/data/session_meta.json`.
+- **Pin, Rename, Fork & Delete**: Tap **`⋮`** on any conversation row to **Pin** (`📌`, sorted to the top), **Rename** inline, **Fork** (`⑂`), or **Delete** (2-tap confirmation). You can also branch from any assistant turn with its **`⑂ Fork`** button, and attach up to 4 images, PDFs, audio clips, or UTF-8 text/code files via the paperclip button. Pin and custom title metadata persist in `/data/session_meta.json`.
 - **Mid-turn follow-up queueing**: You can type and send follow-up prompts while the agent is still working. Queued messages appear in an **`⏳ Queued`** bar above the input box (with `×` to cancel) and dispatch automatically as soon as the current turn completes.
 - **Live background-activity pills**: When the agent schedules a timer (`⏱️` with live countdown), launches a subagent (`🤖`), or runs a background command (`⚙️`), live status pills appear directly above the typing indicator.
 - **Compact drawer layout**: **Session Controls** (showing a live mode & context summary) and **Tools & Settings** start collapsed to give conversations more vertical room, and expand automatically when tapping top-bar pills or running `/model` / `/mode`.

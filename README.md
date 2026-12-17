@@ -62,17 +62,17 @@ Instead of wrapping a terminal emulator as the primary interface, it connects di
   - **Inline file diffs & collapsible reasoning**: Clean `+`/`-` diff blocks and expandable reasoning cards.
 - **Mid-turn `/btw` side questions & follow-up queueing**:
   - Ask quick read-only side questions with **`/btw <question>`** at any time — even mid-turn while the main agent is working — via native ACP `session/fork` in a dismissible card docked above the composer (auto-denies approval prompts, shows collapsible tool summaries, supports **Stop**, **Copy**, **`‹ / ›`** history cycling, bare `/btw` to reopen, and **"Continue as Chat →"** to promote a fork into a regular chat).
-  - Type and queue regular follow-up messages (with optional images) while the agent is busy — shown in a compact `⏳ Queued` bar with `×` cancel and auto-dispatched as soon as the current turn finishes.
+  - Type and queue regular follow-up messages (with optional attachments) while the agent is busy — shown in a compact `⏳ Queued` bar with `×` cancel and auto-dispatched as soon as the current turn finishes.
 - **Conversation artifact & `scratch/` downloads**: Preview and download Markdown, text, image, and binary files (`.pdf`, `.zip`, `.csv`, `.svg`, audio/video, up to 50 MB) from `brain/<session_id>/` and `scratch/` with 1-tap **Download** and mobile **Share** buttons — uses authenticated in-WebView passive-MIME `blob:` handoff so downloads work seamlessly in the Android/iOS HA Companion App even behind mTLS tunnels.
-- **Photo & screenshot attachments**: Upload up to 4 images directly from your phone camera/gallery.
+- **Photo, PDF, audio & file attachments**: Upload, paste, or drag-and-drop up to 4 images, PDFs, audio clips, or UTF-8 text/YAML/JSON/CSV/log/code files directly in chat (sent as native ACP `image`, `audio`, and `resource` prompt blocks).
 
 ### Session Management & Controls
-- **Full conversation drawer**: Search, resume (with immediate *"Loading conversation…"* spinner and sidebar **`Loading`** badge), **📌 Pin / Unpin**, **✏️ Rename** (inline, persisted in `/data/session_meta.json`), and **Delete** (2-tap inline confirmation via `agy conversations clean --yes <id>`), plus direct **Settings** and **Terminal** links in the drawer footer.
+- **Full conversation drawer & branching**: Search, resume (with immediate *"Loading conversation…"* spinner and sidebar **`Loading`** badge), **📌 Pin / Unpin**, **✏️ Rename** (inline, persisted in `/data/session_meta.json`), **⑂ Fork** (whole chat from the drawer or from any exact assistant turn via per-message **`⑂ Fork`**), and **Delete** (2-tap inline confirmation via `agy conversations clean --yes <id>`), plus direct **Settings** and **Terminal** links in the drawer footer.
 - **Dedicated Settings screen & default-off permission presets**: Manage default model/effort, session controls, default-off Home Assistant allow-rule presets (`permissions.allow`), **Connected apps**, MCP servers, plugins, conversation compaction/cleanup, and add-on options — while keeping `allow_turbo_mode`, `enable_terminal_tab`, and `allowed_non_admin_users` gated in Home Assistant's App Configuration.
 - **Opt-in multi-user access & per-user chat separation**: Optionally allowlist trusted non-admin Home Assistant users via `allowed_non_admin_users` (verified authoritatively via HA Core `config/auth/list`, while keeping `/terminal`, settings mutations, ACP restarts, sign-in flows, and `turbo` mode strictly admin-only) and toggle live-applied **`per_user_chats`** for separate sidebar lists, independent per-device chat views, `/usage`, `/btw`, and artifact browsing per HA user.
 - **Non-blocking background sessions & live badges**: Switching away from and back to a running conversation keeps it working uninterrupted in the background without cancellation, displaying **`● Needs input`** (amber), **`● Working`** (cyan), and **`● Ready`** (green) badges in the drawer and on the **☰** button.
 - **Large-conversation safe loading**: Automatically truncates oversized historical tool outputs (8 KB/field), caps initial `state_sync` frames safely under HA Ingress's ~4 MiB WebSocket limit, and provides on-demand **"Load earlier messages"** pagination while keeping the full session loaded in Antigravity's model context.
-- **Live session controls**: Switch **Model**, **Thinking Level**, and **Execution Mode** (`Default`, `Accept Edits`, `Plan`, plus opt-in **`⚡ Turbo`**), and monitor context window usage.
+- **Live session controls & context meter**: Switch **Model**, **Thinking Level**, and **Execution Mode** (`Default`, `Accept Edits`, `Plan`, plus opt-in **`⚡ Turbo`**), monitor live context window usage via the tappable **`ctx N%`** header pill (amber ≥60%, red ≥85%), and view your Antigravity account plan in **Settings → Account**.
 - **Interactive approval cards**: One-tap **Allow Once / Always Allow / Deny** permission cards that survive phone sleep and WebSocket reconnects.
 
 ### Slash Menus & Keyboard Navigation
@@ -80,10 +80,10 @@ Instead of wrapping a terminal emulator as the primary interface, it connects di
 - **Zero-token local menus**:
   - **`/btw <question>`** — Ask a read-only side question in a parallel fork without interrupting the active turn (bare `/btw` reopens the latest answer for the current chat).
   - **`/artifact`** — Browse, preview, download, and share conversation artifacts and `scratch/` files (tapping artifact `file://` badges in chat also opens them directly).
-  - **`/usage`** — Hybrid ACP-first Quota & Usage modal (~5× faster when idle) showing a **This Session** card (live Context Window bar + cumulative Total tokens) alongside Gemini & Claude/GPT quota bars and reset countdowns, with automatic `agy usage --json` fallback mid-turn.
+  - **`/usage`** — Hybrid ACP-first Quota & Usage modal (~5× faster when idle) showing your Account Plan banner and a **This Session** card (live Context Window bar + cumulative Total tokens) alongside Gemini & Claude/GPT quota bars and reset countdowns, with automatic `agy usage --json` fallback mid-turn.
   - **`/settings`** — Full settings view for `agy` defaults, permission presets, integrations, and add-on options.
   - **`/mcp`**, **`/plugins`**, **`/changelog`**, **`/help`** — Instant scrollable info sheets.
-  - **`/model`**, **`/mode`**, **`/conversations`**, **`/new`**, **`/clear`**, **`/terminal`**, **`/restart`** — Direct UI actions.
+  - **`/model`**, **`/mode`**, **`/conversations`**, **`/new`**, **`/fork`**, **`/clear`**, **`/terminal`**, **`/restart`** — Direct UI actions.
 - **Full keyboard support**: `↑`/`↓` to navigate the `/` menu, `Enter` to run/insert, `Tab` to autocomplete, and `Esc` to close popovers, modals, or the drawer.
 
 ### Built-In Home Assistant Smart-Home Harness
