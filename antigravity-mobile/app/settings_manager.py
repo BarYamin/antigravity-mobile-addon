@@ -23,7 +23,7 @@ from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
 from app_integrations import AppIntegrationManager, validate_allowed_apps, validate_app_slug
-from notifier import normalize_notify_service
+from notifier import normalize_notify_service, parse_notify_services
 
 logger = logging.getLogger("antigravity.settings")
 
@@ -51,6 +51,12 @@ ADDON_OPTION_TYPES: dict[str, Any] = {
     "allowed_apps": list,
     "per_user_chats": bool,
     "notify_service": str,
+    "notify_services": list,
+    "notify_on_finish": bool,
+    "notify_on_failure": bool,
+    "notify_on_attention": bool,
+    "notify_only_when_away": bool,
+    "notify_title": str,
     "gemini_api_key": str,
 }
 
@@ -154,6 +160,7 @@ def _skill_description(skill_md: Path) -> str:
 
 Runner = Callable[[list[str], float], Awaitable[tuple[int, str, str]]]
 HttpPoster = Callable[[str, dict[str, Any] | None], Awaitable[tuple[int, Any]]]
+HttpGet = Callable[[str], Awaitable[tuple[int, Any]]]
 
 
 class SettingsManager:
@@ -168,6 +175,8 @@ class SettingsManager:
         supervisor_token: str | None = None,
         runner: Runner | None = None,
         http_post: HttpPoster | None = None,
+        http_get: HttpGet | None = None,
+        notifier: Any = None,
         app_mgr: AppIntegrationManager | None = None,
     ) -> None:
         self.home = Path(home) if home is not None else Path(os.environ.get("HOME") or Path.home())
@@ -182,6 +191,8 @@ class SettingsManager:
         )
         self._runner = runner or self._default_runner
         self._http_post = http_post or self._default_http_post
+        self._http_get = http_get or self._default_http_get
+        self.notifier = notifier
         self.app_mgr = app_mgr or AppIntegrationManager(
             config_dir=self.config_dir,
             supervisor_url=self.supervisor_url,
@@ -355,8 +366,25 @@ class SettingsManager:
                             "notify_service must be a notify service name like notify.mobile_app_pixel"
                         )
                     value = f"notify.{slug}" if slug else ""
+                elif key == "notify_title":
+                    if len(value) > 100:
+                        raise SettingsError("notify_title must be 100 characters or fewer")
             elif kind is list:
-                if key == "allowed_apps":
+                if key == "notify_services":
+                    if not isinstance(value, list) or len(value) > MAX_LIST_ITEMS:
+                        raise SettingsError("notify_services must be a list")
+                    normalized: list[str] = []
+                    for item in value:
+                        if not isinstance(item, str):
+                            raise SettingsError("notify_services entries must be text")
+                        slug = normalize_notify_service(item)
+                        if not slug:
+                            raise SettingsError(f"Invalid notify service: {item}. Use notify.mobile_app_...")
+                        service = f"notify.{slug}"
+                        if service not in normalized:
+                            normalized.append(service)
+                    value = normalized
+                elif key == "allowed_apps":
                     try:
                         value = validate_allowed_apps(value)
                     except ValueError as exc:
@@ -405,6 +433,32 @@ class SettingsManager:
                 except Exception:
                     body = {"message": (await resp.text())[:500]}
                 return resp.status, body
+
+    async def _default_http_get(self, path: str) -> tuple[int, Any]:
+        import aiohttp
+
+        headers = {"Authorization": f"Bearer {self.supervisor_token}"}
+        timeout = aiohttp.ClientTimeout(total=10, sock_connect=2)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(f"{self.supervisor_url}{path}", headers=headers) as resp:
+                try:
+                    body = await resp.json(content_type=None)
+                except Exception:
+                    body = (await resp.text())[:500]
+                return resp.status, body
+
+    async def notify_services(self) -> list[dict[str, str]]:
+        """List Home Assistant `notify.*` services/devices for the Settings picker."""
+        if not self.supervisor_token:
+            return []
+        try:
+            status, body = await self._http_get("/core/api/services")
+        except Exception as exc:
+            raise SettingsError(f"Could not load notification services: {exc}") from exc
+        if status != 200:
+            detail = body.get("message") if isinstance(body, dict) else str(body or "")[:200]
+            raise SettingsError(f"Could not load notification services (HTTP {status}): {detail or 'request failed'}")
+        return parse_notify_services(body)
 
     # ------------------------------------------------------------------
     # Bundled harness: skills, rules, hooks
@@ -564,6 +618,16 @@ class SettingsManager:
             return name
 
         async with self._lock:
+            if action == "notify_test":
+                notifier = self.notifier
+                if notifier is None or not hasattr(notifier, "send_test"):
+                    raise SettingsError("Notifications are not available")
+                result = await notifier.send_test()
+                if not isinstance(result, dict) or not result.get("ok"):
+                    msg = result.get("message") if isinstance(result, dict) else None
+                    raise SettingsError(str(msg or "Could not send test notification"))
+                return str(result.get("message") or "Test notification sent")
+
             if action in ("mcp_enable", "mcp_disable", "mcp_remove"):
                 name = name_arg()
                 verb = action.split("_", 1)[1]
@@ -698,13 +762,14 @@ class SettingsManager:
                 errors[key] = str(exc)[:500]
                 return default
 
-        version, mcp, plugins, convs, remote, apps = await asyncio.gather(
+        version, mcp, plugins, convs, remote, apps, notify_services = await asyncio.gather(
             safe("version", self.cli_version(), ""),
             safe("mcp", self.mcp_servers(), []),
             safe("plugins", self.plugins(), []),
             safe("conversations", self.conversations(), {"count": 0, "size": ""}),
             safe("remote", self.remote_control(), {"active": False, "status": "unknown", "instance": ""}),
             safe("apps", self.apps(), []),
+            safe("notify_services", self.notify_services(), []),
         )
         try:
             agy = self.agy_settings()
@@ -721,5 +786,6 @@ class SettingsManager:
             "plugins": plugins,
             "conversations": convs,
             "remote": remote,
+            "notify_services": notify_services,
             "errors": errors,
         }

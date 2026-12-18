@@ -1380,18 +1380,36 @@ class ACPClient:
         title = (st.title if st else "") or (self.session_title if session_id == self.active_session_id else "")
         return " ".join(str(title or "").split())[:80] or "New Chat"
 
-    def _notify_attention(self, message: str, session_id: str) -> None:
-        """Fire-and-forget Home Assistant notification for a chat nobody is watching."""
+    def _notify_attention(self, message: str, session_id: str, event: str = "attention") -> None:
+        """Fire-and-forget Home Assistant notification when the user's preferences match."""
         notifier = self.notifier
         if notifier is None:
             return
+        viewed = self._is_session_viewed(session_id)
+        should_notify = getattr(notifier, "should_notify", None)
+        if callable(should_notify):
+            try:
+                if not should_notify(event, viewed):
+                    return
+            except Exception as exc:
+                logger.debug("Notification preference check failed: %s", exc)
+                return
+        elif viewed:
+            return
+        title = "Antigravity"
+        title_getter = getattr(notifier, "title", None)
+        if callable(title_getter):
+            try:
+                title = str(title_getter() or title)
+            except Exception:
+                pass
         text = f"{message}: {self._session_label(session_id)}"
 
         async def _send() -> None:
             try:
-                await notifier.notify("Antigravity", text)
+                await notifier.notify(title, text)
             except Exception as exc:
-                logger.debug("Notification failed: %s", exc)
+                logger.warning("Notification failed: %s", exc)
 
         task = asyncio.create_task(_send(), name="agy-notify")
         self._notify_tasks.add(task)
@@ -1808,8 +1826,7 @@ class ACPClient:
             {"type": "permission_request", "permission": perm.to_dict()},
         )
         await self._broadcast_session_statuses()
-        if not self._is_session_viewed(session_id):
-            self._notify_attention("Needs approval", session_id)
+        self._notify_attention("Needs approval", session_id, "attention")
 
     async def respond_permission(
         self,
@@ -2056,8 +2073,8 @@ class ACPClient:
                     self._awaiting_input_sessions.add(session_id)
                     if self._loading_session_id != session_id:
                         await self._broadcast_session_statuses()
-                        if newly_waiting and not self._is_session_viewed(session_id):
-                            self._notify_attention("Needs your answer", session_id)
+                        if newly_waiting:
+                            self._notify_attention("Needs your answer", session_id, "attention")
             elif session_id and session_id in self._awaiting_input_sessions:
                 self._mark_asks_answered(st)
                 self._awaiting_input_sessions.discard(session_id)
@@ -3066,8 +3083,8 @@ class ACPClient:
                 if not viewed and sid not in self._awaiting_input_sessions:
                     self._unread_sessions.add(sid)
                 await self._broadcast_session_statuses()
-                if not viewed and sid not in self._awaiting_input_sessions:
-                    self._notify_attention("Finished", sid)
+                if sid not in self._awaiting_input_sessions:
+                    self._notify_attention("Finished", sid, "finish")
                 await self._emit_session_event(
                     sid,
                     {"type": "background_update", "sessionId": sid, "backgroundActivities": []},
@@ -3100,8 +3117,7 @@ class ACPClient:
                 if not viewed:
                     self._unread_sessions.add(sid)
                 await self._broadcast_session_statuses()
-                if not viewed:
-                    self._notify_attention("Failed", sid)
+                self._notify_attention("Failed", sid, "failure")
                 err_text = str(exc)
                 logger.warning("Prompt failed on session %s: %s", sid, err_text)
                 if self.auth_required or "auth" in err_text.lower() or "sign in" in err_text.lower():

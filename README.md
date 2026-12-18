@@ -160,7 +160,11 @@ https://github.com/BarYamin/antigravity-mobile-addon#beta
 | `allowed_non_admin_users` | `[]` | HA-Config-only allowlist of trusted non-admin HA usernames or user IDs (empty = admins only; `/terminal`, settings changes, ACP restarts, sign-in, and `turbo` stay admin-only) |
 | `allowed_apps` | `[]` | Per-app allowlist (default off) enabling `ha-api app` controls and auto-MCP discovery for selected HA apps (e.g. ESPHome, `ha-mcp`) in **Settings → Connected apps** |
 | `per_user_chats` | `false` | Live-applied UI conversation separation per HA user (separate sidebar lists, per-device views, `/usage`, `/btw`, and artifacts; legacy unowned chats stay admin-only) |
-| `notify_service` | `""` | Optional Home Assistant notify service (e.g. `notify.mobile_app_your_phone`) messaged when a chat finishes, fails, or waits for approval/an answer while no visible screen is viewing it. Empty disables notifications |
+| `notify_services` | `[]` | Home Assistant notification devices/services (e.g. `notify.mobile_app_your_phone`) selected in **Settings → Account & system → Notifications**; supports multiple devices and a **Send test** button |
+| `notify_on_finish` / `notify_on_failure` / `notify_on_attention` | `true` | Choose which events notify: chat finished, chat failed, or approval/answer needed |
+| `notify_only_when_away` | `true` | Skip notifications while a visible screen is viewing that chat; turn off to always notify (useful for testing) |
+| `notify_title` | `"Antigravity"` | Custom notification title |
+| `notify_service` | `""` | Legacy single notify service still honored for compatibility (e.g. `notify.mobile_app_your_phone`) |
 | `gemini_api_key` | `""` | Optional Gemini API key (leave empty for Google OAuth) |
 
 ---

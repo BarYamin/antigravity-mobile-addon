@@ -38,6 +38,12 @@ options:
   allowed_apps: []
   per_user_chats: false
   notify_service: ""
+  notify_services: []
+  notify_on_finish: true
+  notify_on_failure: true
+  notify_on_attention: true
+  notify_only_when_away: true
+  notify_title: "Antigravity"
   gemini_api_key: ""
 schema:
   agy_auto_update: bool
@@ -54,4 +60,11 @@ schema:
     - str
   per_user_chats: bool
   notify_service: str
+  notify_services:
+    - str
+  notify_on_finish: bool
+  notify_on_failure: bool
+  notify_on_attention: bool
+  notify_only_when_away: bool
+  notify_title: str
   gemini_api_key: "password?"

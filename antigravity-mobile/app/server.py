@@ -338,11 +338,12 @@ def create_app(
 
     if hasattr(client, "set_view_checker"):
         if getattr(client, "notifier", None) is None:
-            client.notifier = HANotifier(
+            client.notifier = getattr(settings_mgr, "notifier", None) or HANotifier(
                 options_path=settings_mgr.options_path,
                 supervisor_url=settings_mgr.supervisor_url,
                 supervisor_token=settings_mgr.supervisor_token or os.environ.get("SUPERVISOR_TOKEN", "").strip() or None,
             )
+        settings_mgr.notifier = client.notifier
         # A session counts as viewed only while some connected client shows it and is visible
         # (a locked/backgrounded phone keeps its WebSocket open but should still get notified).
         def _session_is_viewed(sid: str) -> bool:
@@ -1287,7 +1288,18 @@ async def _handle_settings_command(
                 await mgr.update_addon_options(patch)
                 if on_addon_updated is not None:
                     await on_addon_updated()
-                if patch and set(patch.keys()).issubset({"per_user_chats", "allowed_non_admin_users", "notify_service"}):
+                immediate_keys = {
+                    "per_user_chats",
+                    "allowed_non_admin_users",
+                    "notify_service",
+                    "notify_services",
+                    "notify_on_finish",
+                    "notify_on_failure",
+                    "notify_on_attention",
+                    "notify_only_when_away",
+                    "notify_title",
+                }
+                if patch and set(patch.keys()).issubset(immediate_keys):
                     message = "Saved and applied."
                 else:
                     message = "Saved. Restart the add-on to apply."

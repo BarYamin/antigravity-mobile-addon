@@ -1,4 +1,4 @@
-"""UI regression tests for saving notify_service in Settings -> Account & system."""
+"""UI regression tests for notification device selection and customization in Settings."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ class FakeElement extends FakeNode {
     this.append(...nodes);
   }
   appendChild(n) { this.children.push(n); return n; }
-  querySelectorAll(sel) { return []; }
+  querySelectorAll() { return []; }
 }
 
 function findAll(root, pred, out = []) {
@@ -85,8 +85,28 @@ const state = {
     data: {
       addon: {
         available: true,
-        notify_service: 'notify.mobile_app_pixel',
+        notify_service: 'notify.mobile_app_legacy',
+        notify_services: [],
+        notify_on_finish: true,
+        notify_on_failure: true,
+        notify_on_attention: true,
+        notify_only_when_away: true,
+        notify_title: 'Antigravity',
       },
+      notify_services: [
+        {
+          slug: 'mobile_app_pixel_8',
+          service: 'notify.mobile_app_pixel_8',
+          name: 'Mobile app · Pixel 8',
+          description: 'Send a notification to Pixel 8',
+        },
+        {
+          slug: 'mobile_app_iphone',
+          service: 'notify.mobile_app_iphone',
+          name: 'Mobile app · iPhone',
+          description: '',
+        },
+      ],
       agy: {},
       remote: {},
       conversations: {},
@@ -109,6 +129,7 @@ const ctrl = window.AgSettings.createSettingsController({
   els,
   state,
   sendWS: (msg) => sent.push(msg),
+  showToast: () => {},
   closeDrawer: () => {},
   openTerminalView: () => {},
   renderHelpModal: () => {},
@@ -138,47 +159,106 @@ const ctrl = window.AgSettings.createSettingsController({
   },
 });
 
-function findNotifyRow() {
-  const input = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-notify-service')[0];
-  const row = findAll(settingsBody, (el) => el.className === 'set-inline' && findAll(el, (x) => x === input).length > 0)[0];
-  const saveBtn = findAll(row, (el) => el.tagName === 'BUTTON' && el.textContent === 'Save')[0];
-  return { input, saveBtn };
+function switchByLabel(label) {
+  return findAll(
+    settingsBody,
+    (el) => el.attributes && el.attributes.role === 'switch' && el.attributes['aria-label'] === label
+  )[0];
+}
+
+function rowContaining(el) {
+  return findAll(
+    settingsBody,
+    (row) => row.className === 'set-row set-field' && findAll(row, (x) => x === el).length > 0
+  )[0];
+}
+
+function buttonByText(root, text) {
+  return findAll(root, (el) => el.tagName === 'BUTTON' && el.textContent === text)[0];
 }
 
 ctrl.renderSettings();
 
-// 1. Clicking Save without touching the input preserves the existing notify_service
-let { input, saveBtn } = findNotifyRow();
-saveBtn.trigger('click');
+// Discovered services plus the legacy configured notify_service are listed.
+const legacySwitch = switchByLabel('Mobile app · Legacy');
+const iphoneSwitch = switchByLabel('Mobile app · iPhone');
+if (!legacySwitch || legacySwitch.attributes['aria-checked'] !== 'true') throw new Error('legacy device not selected');
+if (!iphoneSwitch || iphoneSwitch.attributes['aria-checked'] !== 'false') throw new Error('iPhone should start unselected');
 
-// 2. Editing to a new value and saving sends the new value
-ctrl.renderSettings();
-({ input, saveBtn } = findNotifyRow());
-input.value = 'notify.mobile_app_iphone';
-input.trigger('input');
-saveBtn.trigger('click');
+// Selecting another device saves the list and clears the legacy single service.
+iphoneSwitch.trigger('click');
 
-// 3. Clearing the input to empty and saving sends "" to disable notifications
-ctrl.renderSettings();
-({ input, saveBtn } = findNotifyRow());
-input.value = '';
-input.trigger('input');
-saveBtn.trigger('click');
+// Toggling off a selected device updates the list.
+switchByLabel('Mobile app · Legacy').trigger('click');
 
-console.log(JSON.stringify(sent.map((m) => m.patch)));
+// Event toggle.
+switchByLabel('Chat finished').trigger('click');
+
+// Notification title save.
+const titleInput = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-notify-title')[0];
+titleInput.value = 'Home Bot';
+titleInput.trigger('input');
+buttonByText(rowContaining(titleInput), 'Save').trigger('click');
+
+// Manual custom service add.
+const customInput = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-notify-service')[0];
+customInput.value = 'notify.mobile_app_custom';
+customInput.trigger('input');
+buttonByText(rowContaining(customInput), 'Add').trigger('click');
+
+// Send test action.
+buttonByText(settingsBody, 'Send test').trigger('click');
+
+console.log(JSON.stringify(sent));
 """
 
 
 class SettingsNotifyUiTests(unittest.TestCase):
-    def test_save_notify_preserves_untouched_value_and_allows_clearing(self) -> None:
+    def test_notification_devices_customization_and_test_action(self) -> None:
         script = NODE_SCRIPT.replace("__SETTINGS_JS__", json.dumps(str(SETTINGS_JS)))
-        patches = json.loads(subprocess.check_output(["node", "-e", script], text=True, timeout=20))
+        sent = json.loads(subprocess.check_output(["node", "-e", script], text=True, timeout=20))
         self.assertEqual(
-            patches,
+            sent,
             [
-                {"notify_service": "notify.mobile_app_pixel"},
-                {"notify_service": "notify.mobile_app_iphone"},
-                {"notify_service": ""},
+                {
+                    "type": "settings_update",
+                    "scope": "addon",
+                    "patch": {
+                        "notify_services": ["notify.mobile_app_legacy", "notify.mobile_app_iphone"],
+                        "notify_service": "",
+                    },
+                },
+                {
+                    "type": "settings_update",
+                    "scope": "addon",
+                    "patch": {
+                        "notify_services": ["notify.mobile_app_iphone"],
+                        "notify_service": "",
+                    },
+                },
+                {
+                    "type": "settings_update",
+                    "scope": "addon",
+                    "patch": {"notify_on_finish": False},
+                },
+                {
+                    "type": "settings_update",
+                    "scope": "addon",
+                    "patch": {"notify_title": "Home Bot"},
+                },
+                {
+                    "type": "settings_update",
+                    "scope": "addon",
+                    "patch": {
+                        "notify_services": ["notify.mobile_app_iphone", "notify.mobile_app_custom"],
+                        "notify_service": "",
+                    },
+                },
+                {
+                    "type": "settings_action",
+                    "action": "notify_test",
+                    "args": {},
+                },
             ],
         )
 

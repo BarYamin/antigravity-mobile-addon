@@ -20,7 +20,7 @@ if str(APP_DIR) not in sys.path:
 
 import server  # noqa: E402
 from acp_client import ACPClient  # noqa: E402
-from notifier import HANotifier, normalize_notify_service  # noqa: E402
+from notifier import HANotifier, normalize_notify_service, parse_notify_services  # noqa: E402
 from settings_manager import SettingsError, SettingsManager  # noqa: E402
 
 FAKE_ACP = r"""
@@ -128,6 +128,48 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(normalize_notify_service("notify.bad-name!"), "")
         self.assertEqual(normalize_notify_service("notify."), "")
 
+    def test_parse_notify_services_filters_and_labels_devices(self) -> None:
+        parsed = parse_notify_services(
+            [
+                {"domain": "light", "services": {"turn_on": {}}},
+                {
+                    "domain": "notify",
+                    "services": {
+                        "persistent_notification": {"name": "Persistent Notification"},
+                        "mobile_app_pixel_8": {
+                            "name": "Send a notification to Pixel 8",
+                            "description": "Send a notification to Pixel 8",
+                        },
+                        "mobile_app_kitchen_tablet": {},
+                        "notify": {"name": "Notify"},
+                    },
+                },
+            ]
+        )
+        self.assertEqual(
+            [(s["service"], s["name"]) for s in parsed],
+            [
+                ("notify.mobile_app_kitchen_tablet", "Mobile app · Kitchen Tablet"),
+                ("notify.mobile_app_pixel_8", "Mobile app · Pixel 8"),
+                ("notify.notify", "All notify services"),
+                ("notify.persistent_notification", "Home Assistant notifications"),
+            ],
+        )
+
+        # Also tolerate a dict mapping domain -> services.
+        parsed_dict = parse_notify_services({"notify": {"mobile_app_pixel": {"name": "Pixel"}}})
+        self.assertEqual(
+            parsed_dict,
+            [
+                {
+                    "slug": "mobile_app_pixel",
+                    "service": "notify.mobile_app_pixel",
+                    "name": "Mobile app · Pixel",
+                    "description": "",
+                }
+            ],
+        )
+
     async def test_disabled_when_unset_or_missing_token(self) -> None:
         self._write_options({})
         poster = FakePoster()
@@ -164,7 +206,60 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
         failing = HANotifier(options_path=self.options, supervisor_token="tok", http_post=boom)
         self.assertFalse(await failing.notify("Antigravity", "Finished: Chat"))
 
-    async def test_settings_normalizes_and_validates_notify_service(self) -> None:
+    async def test_multi_device_custom_title_and_event_preferences(self) -> None:
+        self._write_options(
+            {
+                "notify_services": ["notify.mobile_app_phone", "mobile_app_tablet", "notify.mobile_app_phone"],
+                "notify_service": "notify.mobile_app_legacy",
+                "notify_title": "Home Bot",
+                "notify_on_finish": False,
+                "notify_on_failure": True,
+                "notify_only_when_away": False,
+            }
+        )
+        poster = FakePoster()
+        notifier = HANotifier(options_path=self.options, supervisor_token="tok", http_post=poster)
+        self.assertEqual(
+            notifier.service_slugs(),
+            ["mobile_app_phone", "mobile_app_tablet", "mobile_app_legacy"],
+        )
+        self.assertEqual(notifier.title(), "Home Bot")
+        self.assertFalse(notifier.should_notify("finish", False))
+        self.assertTrue(notifier.should_notify("failure", True))
+        self.assertTrue(notifier.should_notify("attention", True))
+        self.assertTrue(await notifier.notify("Home Bot", "Done: Kitchen"))
+        self.assertEqual(
+            [call[0] for call in poster.calls],
+            [
+                "/core/api/services/notify/mobile_app_phone",
+                "/core/api/services/notify/mobile_app_tablet",
+                "/core/api/services/notify/mobile_app_legacy",
+            ],
+        )
+        self.assertEqual(poster.calls[0][1], {"title": "Home Bot", "message": "Done: Kitchen"})
+
+    async def test_send_test_reports_success_and_failure(self) -> None:
+        self._write_options({"notify_services": ["notify.mobile_app_phone", "notify.mobile_app_tablet"]})
+        poster = FakePoster()
+        notifier = HANotifier(options_path=self.options, supervisor_token="tok", http_post=poster)
+        res = await notifier.send_test()
+        self.assertTrue(res["ok"])
+        self.assertEqual(res["sent"], ["mobile_app_phone", "mobile_app_tablet"])
+        self.assertEqual(res["message"], "Test notification sent to 2 devices.")
+        self.assertEqual(poster.calls[0][1]["message"], "Test notification from Antigravity Mobile.")
+
+        poster.status = 400
+        poster.body = {"message": "Service not found"}
+        res = await notifier.send_test()
+        self.assertFalse(res["ok"])
+        self.assertIn("HTTP 400: Service not found", res["message"])
+
+        self._write_options({})
+        res = await HANotifier(options_path=self.options, supervisor_token="tok", http_post=poster).send_test()
+        self.assertFalse(res["ok"])
+        self.assertIn("Choose at least one", res["message"])
+
+    async def test_settings_normalizes_and_validates_notify_preferences(self) -> None:
         self._write_options({})
         poster = FakePoster()
         mgr = SettingsManager(
@@ -179,8 +274,37 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(poster.calls[-1][0], "/addons/self/options")
         self.assertEqual(poster.calls[-1][1]["options"]["notify_service"], "notify.mobile_app_pixel")
 
+        res = await mgr.update_addon_options(
+            {
+                "notify_services": ["notify.mobile_app_a", "mobile_app_b", "notify.mobile_app_a"],
+                "notify_service": "",
+                "notify_on_finish": False,
+                "notify_on_failure": False,
+                "notify_on_attention": False,
+                "notify_only_when_away": False,
+                "notify_title": " Home Bot ",
+            }
+        )
+        self.assertEqual(res["notify_services"], ["notify.mobile_app_a", "notify.mobile_app_b"])
+        self.assertEqual(res["notify_service"], "")
+        self.assertFalse(res["notify_on_finish"])
+        self.assertFalse(res["notify_only_when_away"])
+        self.assertEqual(res["notify_title"], "Home Bot")
+
         with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"notify_service": "notify.bad-name!"})
+        with self.assertRaises(SettingsError):
+            await mgr.update_addon_options({"notify_services": ["notify.bad-name!"]})
+        with self.assertRaises(SettingsError):
+            await mgr.update_addon_options({"notify_title": "x" * 101})
+        with self.assertRaises(SettingsError):
+            await mgr.update_addon_options({"notify_on_finish": "yes"})
+
+        poster.calls.clear()
+        mgr.notifier = HANotifier(options_path=self.options, supervisor_token="tok", http_post=poster)
+        message = await mgr.run_action("notify_test")
+        self.assertEqual(message, "Test notification sent to 2 devices.")
+        self.assertEqual(poster.calls[-1][0], "/core/api/services/notify/mobile_app_b")
 
         res = await mgr.update_addon_options({"notify_service": ""})
         self.assertEqual(res["notify_service"], "")
@@ -286,6 +410,69 @@ class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
         messages = [m for _, m in notifier.calls]
         self.assertIn("Needs your answer: New Chat", messages)
         self.assertNotIn("Finished: New Chat", messages)
+
+    async def test_custom_event_toggles_title_and_always_notify(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        options = Path(tmp.name) / "options.json"
+        options.write_text(
+            json.dumps(
+                {
+                    "notify_services": ["notify.mobile_app_phone", "notify.mobile_app_tablet"],
+                    "notify_title": "Home Bot",
+                    "notify_on_finish": False,
+                    "notify_on_failure": True,
+                    "notify_on_attention": True,
+                    "notify_only_when_away": False,
+                }
+            ),
+            encoding="utf-8",
+        )
+        poster = FakePoster()
+        notifier = HANotifier(options_path=options, supervisor_token="tok", http_post=poster)
+        client = await self._make_client(notifier)
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def on_event(ev: dict) -> None:
+            await queue.put(ev)
+
+        client.subscribe(on_event)
+
+        # Finish notifications are disabled, even though only_when_away is false
+        await client.send_prompt("hello")
+        await self._recv(queue, lambda e: e.get("type") == "turn_end")
+        await self._flush(client)
+        self.assertEqual(poster.calls, [])
+
+        # Attention notifications fire to every selected device even while viewed
+        await client.send_prompt("ASK_PERM")
+        perm_ev = await self._recv(queue, lambda e: e.get("type") == "permission_request")
+        await self._flush(client)
+        self.assertEqual(
+            [call[0] for call in poster.calls],
+            [
+                "/core/api/services/notify/mobile_app_phone",
+                "/core/api/services/notify/mobile_app_tablet",
+            ],
+        )
+        self.assertEqual(
+            poster.calls[0][1],
+            {"title": "Home Bot", "message": "Needs approval: New Chat"},
+        )
+
+        poster.calls.clear()
+        await client.respond_permission(perm_ev["permission"]["requestId"], "allow_once")
+        await self._recv(queue, lambda e: e.get("type") == "turn_end")
+        await self._flush(client)
+        self.assertEqual(poster.calls, [])
+
+        await client.send_prompt("FAIL")
+        await self._recv(queue, lambda e: e.get("type") == "turn_error")
+        await self._flush(client)
+        self.assertEqual(
+            poster.calls[0][1],
+            {"title": "Home Bot", "message": "Failed: New Chat"},
+        )
 
 
 class VisibilityWiringTests(unittest.IsolatedAsyncioTestCase):

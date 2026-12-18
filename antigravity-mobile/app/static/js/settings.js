@@ -388,6 +388,65 @@
       return input;
     }
 
+    function normalizeNotifyService(raw) {
+      const value = String(raw || "").trim().toLowerCase();
+      if (!value) return "";
+      const slug = value.startsWith("notify.") ? value.slice(7) : value;
+      return /^[a-z0-9_]{1,128}$/.test(slug) ? "notify." + slug : "";
+    }
+
+    function fallbackNotifyName(service) {
+      const slug = String(service || "").replace(/^notify\./, "");
+      if (slug.startsWith("mobile_app_")) {
+        const device = slug.slice("mobile_app_".length).replace(/_/g, " ").trim();
+        const label = device ? device.replace(/\b\w/g, (c) => c.toUpperCase()) : "Mobile app";
+        return "Mobile app · " + label;
+      }
+      if (slug === "persistent_notification") return "Home Assistant notifications";
+      if (slug === "notify") return "All notify services";
+      return slug ? slug.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase()) : "Notification service";
+    }
+
+    function configuredNotifyServices(addon) {
+      const merged = [];
+      if (Array.isArray(addon.notify_services)) merged.push(...addon.notify_services);
+      if (addon.notify_service) merged.push(addon.notify_service);
+      const out = [];
+      merged.forEach((raw) => {
+        const service = normalizeNotifyService(raw);
+        if (service && !out.includes(service)) out.push(service);
+      });
+      return out;
+    }
+
+    function notifyDevicesFor(data) {
+      const addon = data.addon || {};
+      const seen = new Set();
+      const items = [];
+      (Array.isArray(data.notify_services) ? data.notify_services : []).forEach((item) => {
+        const service = normalizeNotifyService(item && (item.service || item.slug));
+        if (!service || seen.has(service)) return;
+        seen.add(service);
+        items.push({
+          service,
+          name: String((item && item.name) || fallbackNotifyName(service)),
+          description: String((item && item.description) || ""),
+        });
+      });
+      configuredNotifyServices(addon).forEach((service) => {
+        if (seen.has(service)) return;
+        seen.add(service);
+        items.push({ service, name: fallbackNotifyName(service), description: "" });
+      });
+      return items;
+    }
+
+    function notifySummary(addon) {
+      const count = configuredNotifyServices(addon).length;
+      if (!count) return "Off";
+      return `${count} device${count === 1 ? "" : "s"}`;
+    }
+
     function takeDraft(key, fallback = "") {
       const raw = settingsDrafts[key] !== undefined ? settingsDrafts[key] : fallback;
       const v = String(raw || "").trim();
@@ -665,7 +724,7 @@
           linkRow("CLI updates", addon.agy_auto_update === false ? "Manual" : "Automatic", "account", "agy_auto_update"),
           linkRow("Remote control", (d.remote || {}).active ? "On" : "Off", "account"),
           linkRow("Saved conversations", conv.count ? `${conv.count} · ${conv.size}` : "", "account"),
-          linkRow("Notifications", addon.notify_service || "Off", "account", "notify_service"),
+          linkRow("Notifications", notifySummary(addon), "account", "notify_services"),
           linkRow("Voice dictation", getVoiceInputEnabled() ? (isVoiceInputSupported() ? `On · ${getEffectiveVoiceLang()}` : "Unavailable") : "Off", "account"),
           linkRow(
             "Appearance",
@@ -1096,9 +1155,48 @@
         const v = takeDraft("api-key");
         if (v) addonUpdate({ gemini_api_key: v });
       };
-      const saveNotify = () => {
-        addonUpdate({ notify_service: takeDraft("notify-service", addon.notify_service || "") });
+      const notifyDevices = notifyDevicesFor(d);
+      const selectedNotify = new Set(configuredNotifyServices(addon));
+      const toggleNotifyDevice = (service, on) => {
+        const target = normalizeNotifyService(service);
+        if (!target) return;
+        const current = configuredNotifyServices(addon);
+        const next = on
+          ? current.includes(target) ? current : [...current, target]
+          : current.filter((item) => item !== target);
+        addonUpdate({ notify_services: next, notify_service: "" });
       };
+      const addNotifyService = () => {
+        const service = normalizeNotifyService(takeDraft("notify-service", ""));
+        if (!service) {
+          state.settings.notice = { ok: false, text: "Enter a notify service like notify.mobile_app_your_phone" };
+          renderSettings();
+          return;
+        }
+        toggleNotifyDevice(service, true);
+      };
+      const saveNotifyTitle = () => {
+        const title = takeDraft("notify-title", addon.notify_title || "Antigravity").slice(0, 100);
+        addonUpdate({ notify_title: title || "Antigravity" });
+      };
+      const notifyDeviceRows = notifyDevices.length
+        ? notifyDevices.map((device) =>
+            toggleRow(
+              device.name,
+              device.service,
+              selectedNotify.has(device.service),
+              (on) => toggleNotifyDevice(device.service, on),
+              { disabled: !addon.available, desc: device.description }
+            )
+          )
+        : [
+            h("div", {
+              class: "set-row set-empty",
+              text: errors.notify_services
+                ? `Could not load notification devices: ${errors.notify_services}`
+                : "No Home Assistant notify services found. Install the Companion App or add a notify service, then Refresh.",
+            }),
+          ];
       const ageDraft = settingsDrafts["conv-age"] || "30d";
       const scheme = agy.colorScheme || "dark";
       const schemes = Array.from(new Set(["dark", "light", scheme]));
@@ -1194,30 +1292,69 @@
           )
         ),
 
-        setHeader("Notifications", "notify_service"),
+        setHeader("Notifications", "notify_services"),
+        setGroup(...notifyDeviceRows),
+        setNote(
+          addon.available
+            ? "Pick one or more Home Assistant notification devices. Devices are discovered from Home Assistant automatically; tap Refresh after adding a new Companion App device."
+            : "Notification settings can only be changed when this runs as a Home Assistant add-on."
+        ),
+        errors.notify_services ? setNote(errors.notify_services, "error") : null,
+        setGroup(
+          toggleRow("Chat finished", "notify_on_finish", addon.notify_on_finish !== false, (on) => addonUpdate({ notify_on_finish: on }), { disabled: !addon.available }),
+          toggleRow("Chat failed", "notify_on_failure", addon.notify_on_failure !== false, (on) => addonUpdate({ notify_on_failure: on }), { disabled: !addon.available }),
+          toggleRow("Approval or answer needed", "notify_on_attention", addon.notify_on_attention !== false, (on) => addonUpdate({ notify_on_attention: on }), { disabled: !addon.available }),
+          toggleRow(
+            "Only when I'm not viewing the chat",
+            "notify_only_when_away",
+            addon.notify_only_when_away !== false,
+            (on) => addonUpdate({ notify_only_when_away: on }),
+            { disabled: !addon.available, desc: "Turn off to always notify, even while that chat is open on a screen." }
+          )
+        ),
         setGroup(
           h(
             "div",
             { class: "set-row set-field" },
-            labelBlock(
-              "Notify when a chat needs me",
-              "notify_service",
-              "Sends one Home Assistant notification when a turn finishes, fails, or waits for approval or an answer while no visible screen is viewing that chat."
-            ),
+            fieldLabel("notify-title", "Notification title", "notify_title"),
+            h(
+              "div",
+              { class: "set-inline" },
+              draftInput("notify-title", {
+                initial: addon.notify_title || "Antigravity",
+                placeholder: "Antigravity",
+                disabled: !addon.available,
+                onEnter: saveNotifyTitle,
+              }),
+              btn("Save", saveNotifyTitle, { disabled: !addon.available })
+            )
+          ),
+          h(
+            "div",
+            { class: "set-row set-field" },
+            labelBlock("Custom notify service", "notify_service", "Not listed? Enter a service like notify.mobile_app_your_phone and tap Add."),
             h(
               "div",
               { class: "set-inline" },
               draftInput("notify-service", {
-                initial: addon.notify_service || "",
                 placeholder: "notify.mobile_app_your_phone",
                 disabled: !addon.available,
-                onEnter: saveNotify,
+                onEnter: addNotifyService,
               }),
-              btn("Save", saveNotify, { disabled: !addon.available })
+              btn("Add", addNotifyService, { disabled: !addon.available })
             )
           )
         ),
-        setNote("Leave empty to turn notifications off. Uses a Home Assistant notify service, for example notify.mobile_app_your_phone."),
+        h(
+          "div",
+          { class: "set-actions" },
+          btn("Refresh devices", () => sendWS({ type: "settings_get" }), { disabled: !addon.available }),
+          btn("Send test", () => settingsAction("notify_test"), {
+            disabled: !addon.available || selectedNotify.size === 0,
+            busy: isBusy("notify_test"),
+          })
+        ),
+        setNote("Send test uses saved settings. If nothing arrives, check that the device has Home Assistant Companion App notifications enabled and review Home Assistant logs for the notify service error."),
 
         setHeader("Voice dictation"),
         setGroup(
