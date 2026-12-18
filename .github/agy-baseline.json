@@ -46,7 +46,7 @@
     },
     "agentInfo": {
       "name": "Antigravity ACP Server",
-      "version": "1.5.32"
+      "version": "1.6.0"
     },
     "authMethods": [
       {
@@ -113,6 +113,7 @@
       "--mode": "Set the agent execution mode for this session (accept-edits, auto, plan)",
       "--model": "Model for the current CLI session",
       "--new-project": "Create a new project for this session",
+      "--no-server": "Run with an embedded language server instead of attaching to or starting a shared server",
       "--output-format": "Output format for print mode (text, json, stream-json) (default text)",
       "--print": "Run a single prompt non-interactively and print the response",
       "--print-timeout": "Optional time limit for print mode; 0 waits until the turn completes (default 0s)",
@@ -123,6 +124,7 @@
       "--remote-control": "Create a remote connection for the CLI session on start up",
       "--resume": "Alias for --conversation",
       "--sandbox": "Run in a sandbox with terminal restrictions enabled",
+      "--server": "Attach to a running shared CLI server (fail if none is running)",
       "--settings": "Settings for this session only, never saved: a JSON object of settings.json keys, inline or as a file path",
       "-c": "Short alias for --continue",
       "-i": "Short alias for --prompt-interactive",
@@ -133,6 +135,7 @@
       "acp": "Start the Agent Client Protocol (ACP) stdio server",
       "agent": "List available agents",
       "agents": "List available agents",
+      "agentview": "Open the CLI on the Agent View: every conversation, what waits on you",
       "changelog": "Show changelog and release notes",
       "conversations": "Manage saved conversations (list, clean, compact)",
       "help": "Show help for subcommands",
@@ -145,10 +148,11 @@
       "plugin": "Manage plugins (install, uninstall, list, enable, disable)",
       "plugins": "Alias for plugin",
       "remote-control": "Connect this machine to web/mobile Remote Control (start, status, stop)",
+      "server": "Manage the shared local CLI server (start, status, stop, restart, run)",
       "update": "Update CLI",
       "usage": "Show account quota usage"
     }
   },
   "schemaVersion": 1,
-  "version": "1.5.32"
+  "version": "1.6.0"
 }
