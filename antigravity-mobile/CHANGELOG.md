@@ -2,6 +2,11 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.9.1-beta.1
+- **Meaningful Notification Body Previews**:
+  - Adds a concise, Markdown-stripped plain-text summary line to Home Assistant push notifications (`Finished` shows a preview of the agent's reply or tools run; `Needs approval` shows the pending tool/action title; `Needs your answer` shows the `ask_question` prompt; `Failed` shows the concise error line)
+  - Automatically redacts bearer tokens, JWTs, and common API keys (`AIza…`, `ghp_…`, `sk-…`, etc.) before sending notification bodies
+
 ## 1.9.0-beta.2
 - **Notification Deep-Links (Open Antigravity Tab & Target Conversation)**:
   - Resolves this add-on's exact Home Assistant panel URL (`/{slug}` when *Show in sidebar* is enabled, or `/hassio/ingress/{slug}` otherwise) via Supervisor `/addons/self/info` and attaches Android (`data.clickAction`), iOS (`data.url`), and per-chat (`data.tag`) metadata for `mobile_app_*` notify targets (leaving non-mobile services untouched)
