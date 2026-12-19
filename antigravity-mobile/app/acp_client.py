@@ -1393,8 +1393,8 @@ class ACPClient:
         return s
 
     @classmethod
-    def _clean_notification_snippet(cls, text: str, *, max_chars: int = 240) -> str:
-        """Convert Markdown/raw text into a concise, single-paragraph plain-text preview."""
+    def _clean_notification_snippet(cls, text: str, *, max_chars: int = 120) -> str:
+        """Convert Markdown/raw text into at most one concise, redacted plain-text sentence."""
         raw = str(text or "").strip()
         if not raw:
             return ""
@@ -1421,14 +1421,22 @@ class ACPClient:
         cleaned = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"\1", cleaned)
         cleaned = cls._redact_notification_secrets(cleaned)
         cleaned = " ".join(cleaned.split())
-        if len(cleaned) <= max_chars:
-            return cleaned
-        cutoff = cleaned[: max_chars - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
-        return (cutoff if len(cutoff) >= max_chars // 2 else cleaned[: max_chars - 1].rstrip()) + "…"
+        if not cleaned:
+            return ""
+        # Keep only the first sentence (require whitespace after punctuation so filenames/versions stay intact).
+        # If the first sentence is just a brief heading/exclamation (<25 chars), include the next sentence.
+        parts = re.split(r"(?<=[.!?])\s+", cleaned)
+        concise = parts[0]
+        if len(concise) < 25 and len(parts) > 1:
+            concise = f"{concise} {parts[1]}"
+        if len(concise) <= max_chars:
+            return concise
+        cutoff = concise[: max_chars - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return (cutoff if len(cutoff) >= max_chars // 2 else concise[: max_chars - 1].rstrip()) + "…"
 
     @classmethod
     def _extract_turn_summary(cls, st: SessionState | None) -> str:
-        """Extract a concise plain-text summary of the most recently completed turn."""
+        """Extract a concise one-sentence summary of the most recently completed turn."""
         if st is None or not st.timeline:
             return ""
         last_user_idx = -1
@@ -1439,7 +1447,7 @@ class ACPClient:
         turn_items = st.timeline[last_user_idx + 1 :]
         for item in reversed(turn_items):
             if item.get("type") == "assistant":
-                snippet = cls._clean_notification_snippet(str(item.get("text") or ""), max_chars=240)
+                snippet = cls._clean_notification_snippet(str(item.get("text") or ""), max_chars=120)
                 if snippet:
                     return snippet
         # Fallback if the turn ran tool calls with no assistant text
@@ -1452,7 +1460,7 @@ class ACPClient:
         if tools:
             noun = "action" if len(tools) == 1 else "actions"
             preview = ", ".join(tools[:3]) + ("…" if len(tools) > 3 else "")
-            return cls._clean_notification_snippet(f"Ran {len(tools)} {noun}: {preview}", max_chars=200)
+            return cls._clean_notification_snippet(f"Ran {len(tools)} {noun}: {preview}", max_chars=120)
         return ""
 
     @classmethod
@@ -1461,7 +1469,7 @@ class ACPClient:
         if not isinstance(tc, dict):
             return ""
         raw = str(tc.get("title") or tc.get("name") or tc.get("kind") or "").strip()
-        return cls._clean_notification_snippet(raw, max_chars=180)
+        return cls._clean_notification_snippet(raw, max_chars=120)
 
     @classmethod
     def _extract_ask_question_detail(cls, update: dict[str, Any], item: dict[str, Any]) -> str:
@@ -1487,20 +1495,20 @@ class ACPClient:
             if isinstance(questions, list) and questions:
                 first = questions[0]
                 if isinstance(first, dict) and first.get("question"):
-                    return cls._clean_notification_snippet(str(first["question"]), max_chars=200)
+                    return cls._clean_notification_snippet(str(first["question"]), max_chars=120)
                 if isinstance(first, str) and first.strip():
-                    return cls._clean_notification_snippet(first, max_chars=200)
+                    return cls._clean_notification_snippet(first, max_chars=120)
             if parsed.get("question"):
-                return cls._clean_notification_snippet(str(parsed["question"]), max_chars=200)
+                return cls._clean_notification_snippet(str(parsed["question"]), max_chars=120)
         fallback = str(item.get("title") or "").strip()
         if fallback and fallback.lower() != "ask_question":
-            return cls._clean_notification_snippet(fallback, max_chars=200)
+            return cls._clean_notification_snippet(fallback, max_chars=120)
         return ""
 
     @classmethod
     def _extract_error_detail(cls, exc: BaseException) -> str:
         first_line = str(exc or "").strip().splitlines()[0] if str(exc or "").strip() else ""
-        return cls._clean_notification_snippet(first_line, max_chars=180)
+        return cls._clean_notification_snippet(first_line, max_chars=120)
 
     def _notify_attention(
         self,
@@ -1533,7 +1541,7 @@ class ACPClient:
             except Exception:
                 pass
         header = f"{message}: {self._session_label(session_id)}"
-        clean_detail = self._clean_notification_snippet(detail, max_chars=240) if detail else ""
+        clean_detail = self._clean_notification_snippet(detail, max_chars=120) if detail else ""
         text = f"{header}\n{clean_detail}" if clean_detail else header
 
         async def _send() -> None:
