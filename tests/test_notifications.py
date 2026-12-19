@@ -355,12 +355,12 @@ class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
         await self._flush(client)
         self.assertEqual(notifier.calls, [])
 
-        # Hidden / unwatched client -> finished notification
+        # Hidden / unwatched client -> finished notification with turn summary snippet
         client.set_view_checker(lambda sid: False)
         await client.send_prompt("hello again")
         await self._recv(queue, lambda e: e.get("type") == "turn_end")
         await self._flush(client)
-        self.assertEqual(notifier.calls, [("Antigravity", "Finished: New Chat")])
+        self.assertEqual(notifier.calls, [("Antigravity", "Finished: New Chat\nDone")])
 
         # Viewing again -> no new notification
         client.set_view_checker(lambda sid: True)
@@ -369,12 +369,12 @@ class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
         await self._flush(client)
         self.assertEqual(len(notifier.calls), 1)
 
-        # Failure path also notifies when unwatched
+        # Failure path also notifies with sanitized error detail when unwatched
         client.set_view_checker(lambda sid: False)
         await client.send_prompt("FAIL")
         await self._recv(queue, lambda e: e.get("type") == "turn_error")
         await self._flush(client)
-        self.assertEqual(notifier.calls[-1], ("Antigravity", "Failed: New Chat"))
+        self.assertEqual(notifier.calls[-1], ("Antigravity", "Failed: New Chat\nboom"))
 
     async def test_notifies_permission_request_and_ask_question(self) -> None:
         notifier = FakeNotifier()
@@ -390,20 +390,20 @@ class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
         await client.send_prompt("ASK_PERM")
         perm_ev = await self._recv(queue, lambda e: e.get("type") == "permission_request")
         await self._flush(client)
-        self.assertEqual(notifier.calls, [("Antigravity", "Needs approval: New Chat")])
+        self.assertEqual(notifier.calls, [("Antigravity", "Needs approval: New Chat\nRun tool")])
 
         await client.respond_permission(perm_ev["permission"]["requestId"], "allow_once")
         await self._recv(queue, lambda e: e.get("type") == "turn_end")
         await self._flush(client)
-        self.assertIn(("Antigravity", "Finished: New Chat"), notifier.calls)
+        self.assertIn(("Antigravity", "Finished: New Chat\nPermitted"), notifier.calls)
 
         notifier.calls.clear()
         await client.send_prompt("ASK_Q")
         await self._recv(queue, lambda e: e.get("type") == "turn_end")
         await self._flush(client)
         messages = [m for _, m in notifier.calls]
-        self.assertIn("Needs your answer: New Chat", messages)
-        self.assertNotIn("Finished: New Chat", messages)
+        self.assertIn("Needs your answer: New Chat\nWhich?", messages)
+        self.assertFalse(any(m.startswith("Finished:") for m in messages))
 
     async def test_custom_event_toggles_title_and_always_notify(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -451,7 +451,7 @@ class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             poster.calls[0][1],
-            {"title": "Home Bot", "message": "Needs approval: New Chat"},
+            {"title": "Home Bot", "message": "Needs approval: New Chat\nRun tool"},
         )
 
         poster.calls.clear()
@@ -465,7 +465,7 @@ class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
         await self._flush(client)
         self.assertEqual(
             poster.calls[0][1],
-            {"title": "Home Bot", "message": "Failed: New Chat"},
+            {"title": "Home Bot", "message": "Failed: New Chat\nboom"},
         )
 
 
@@ -710,6 +710,47 @@ class NotificationDeepLinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("event.source !== window.parent || event.origin !== window.location.origin", js)
         self.assertIn("initHaIngressBridge();", js)
         self.assertIn("applyPendingDeepLink();", js)
+
+    def test_notification_snippet_strips_markdown_redacts_secrets_and_falls_back_to_tools(self) -> None:
+        from acp_client import SessionState
+
+        md = (
+            "### Done!\n"
+            "- Updated **[automations.yaml](file:///homeassistant/automations.yaml)** with `porch_light`.\n"
+            "```yaml\nalias: Porch\n```\n"
+            "> Reloaded cleanly using Bearer supersecrettoken12345 and AIzaSyDummyKey12345678901234567890.\n"
+        )
+        cleaned = ACPClient._clean_notification_snippet(md, max_chars=240)
+        self.assertNotIn("###", cleaned)
+        self.assertNotIn("**", cleaned)
+        self.assertNotIn("file://", cleaned)
+        self.assertNotIn("supersecrettoken12345", cleaned)
+        self.assertNotIn("AIzaSyDummyKey", cleaned)
+        self.assertIn("Updated automations.yaml with porch_light.", cleaned)
+        self.assertIn("Bearer [redacted]", cleaned)
+        self.assertIn("[redacted]", cleaned)
+
+        # Truncation keeps word boundary and appends ellipsis
+        long_text = " ".join(["automation"] * 40)
+        short = ACPClient._clean_notification_snippet(long_text, max_chars=60)
+        self.assertLessEqual(len(short), 60)
+        self.assertTrue(short.endswith("…"))
+
+        # Turn summary picks only the latest turn's assistant text, or falls back to tools run
+        st = SessionState(session_id="s1")
+        st.timeline = [
+            {"type": "user", "text": "old question"},
+            {"type": "assistant", "text": "old reply"},
+            {"type": "user", "text": "do work"},
+            {"type": "tool_call", "name": "edit_file", "title": "Edit automations.yaml"},
+            {"type": "tool_call", "name": "run_command", "title": "Reload automations"},
+        ]
+        self.assertEqual(
+            ACPClient._extract_turn_summary(st),
+            "Ran 2 actions: Edit automations.yaml, Reload automations",
+        )
+        st.timeline.append({"type": "assistant", "text": "All set — **porch lights** updated!"})
+        self.assertEqual(ACPClient._extract_turn_summary(st), "All set — porch lights updated!")
 
 
 if __name__ == "__main__":
