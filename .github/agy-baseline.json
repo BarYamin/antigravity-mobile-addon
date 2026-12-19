@@ -46,7 +46,7 @@
     },
     "agentInfo": {
       "name": "Antigravity ACP Server",
-      "version": "1.6.0"
+      "version": "1.6.1"
     },
     "authMethods": [
       {
@@ -154,5 +154,5 @@
     }
   },
   "schemaVersion": 1,
-  "version": "1.6.0"
+  "version": "1.6.1"
 }
