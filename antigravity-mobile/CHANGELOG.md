@@ -2,6 +2,10 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.9.1-beta.2
+- **One-Sentence Notification Previews**:
+  - Trims notification body snippets to a single concise sentence (≤120 chars, preserving filenames like `automations.yaml` and version numbers like `1.9.1`, and merging tiny <25-char lead-ins like *"Done!"* with the next sentence) so notifications act as a clean lock-screen call-to-action
+
 ## 1.9.1-beta.1
 - **Meaningful Notification Body Previews**:
   - Adds a concise, Markdown-stripped plain-text summary line to Home Assistant push notifications (`Finished` shows a preview of the agent's reply or tools run; `Needs approval` shows the pending tool/action title; `Needs your answer` shows the `ask_question` prompt; `Failed` shows the concise error line)
