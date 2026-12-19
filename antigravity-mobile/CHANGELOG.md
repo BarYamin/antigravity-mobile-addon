@@ -2,6 +2,12 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.9.1
+- **Concise One-Sentence Notification Previews**:
+  - Adds a concise, Markdown-stripped 1-sentence preview (≤120 chars, preserving filenames like `automations.yaml` and versions like `1.9.1`, and merging tiny <25-char lead-ins like *"Done!"* with the next sentence) to Home Assistant push notification bodies so notifications act as a clean lock-screen call-to-action
+  - Covers all four events (`Finished` previews the agent's latest reply or tools run; `Needs approval` shows the pending action title; `Needs your answer` shows the `ask_question` prompt; `Failed` shows the first-line error)
+  - Automatically redacts bearer tokens, JWTs, and common API keys (`AIza…`, `ghp_…`, `sk-…`, etc.) before sending notification bodies
+
 ## 1.9.0
 - **Customizable Home Assistant Notifications with Device Discovery, Test & Deep-Links** ([#22](https://github.com/BarYamin/antigravity-mobile-addon/pull/22) by @domgrimm):
   - Automatically discovers Home Assistant `notify.*` devices (Mobile Companion App phones, persistent notifications, etc.) in **Settings → Account & system → Notifications** with multi-device selection (`notify_services`), manual custom service entry, and a **Send test** button

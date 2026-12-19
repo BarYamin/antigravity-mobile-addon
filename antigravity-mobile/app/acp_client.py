@@ -1380,7 +1380,144 @@ class ACPClient:
         title = (st.title if st else "") or (self.session_title if session_id == self.active_session_id else "")
         return " ".join(str(title or "").split())[:80] or "New Chat"
 
-    def _notify_attention(self, message: str, session_id: str, event: str = "attention") -> None:
+    @staticmethod
+    def _redact_notification_secrets(text: str) -> str:
+        """Scrub common bearer tokens, JWTs, and API keys before pushing to external notify services."""
+        s = str(text or "")
+        s = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", "Bearer [redacted]", s)
+        s = re.sub(r"\bAIza[0-9A-Za-z_-]{20,}\b", "[redacted]", s)
+        s = re.sub(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{16,}\b", "[redacted]", s)
+        s = re.sub(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b", "[redacted]", s)
+        s = re.sub(r"\bsk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}\b", "[redacted]", s)
+        s = re.sub(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b", "[redacted]", s)
+        return s
+
+    @classmethod
+    def _clean_notification_snippet(cls, text: str, *, max_chars: int = 120) -> str:
+        """Convert Markdown/raw text into at most one concise, redacted plain-text sentence."""
+        raw = str(text or "").strip()
+        if not raw:
+            return ""
+        # Remove fenced code blocks when surrounding prose exists; otherwise strip just the fence markers.
+        without_fences = re.sub(r"```[^\n]*\n[\s\S]*?```", " ", raw)
+        cleaned = without_fences if without_fences.strip() else re.sub(r"```[^\n]*\n?", " ", raw)
+        # Convert Markdown images/links to their visible text
+        cleaned = re.sub(r"!\[([^\]]*)\]\([^)]+\)", r"\1", cleaned)
+        cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+        # Strip headings, blockquotes, horizontal rules, and list prefixes line-by-line
+        out_lines: list[str] = []
+        for line in cleaned.splitlines():
+            line = re.sub(r"^\s*(?:[-*_]\s*){3,}$", "", line)
+            line = re.sub(r"^\s{0,3}#{1,6}\s+", "", line)
+            line = re.sub(r"^\s*>\s*", "", line)
+            line = re.sub(r"^\s*(?:[-*+]|\d+\.)\s+", "", line)
+            line = line.strip()
+            if line:
+                out_lines.append(line)
+        cleaned = " ".join(out_lines)
+        # Strip inline emphasis/code/strikethrough delimiters
+        cleaned = re.sub(r"`([^`]*)`", r"\1", cleaned)
+        cleaned = re.sub(r"(\*\*|__|~~)(.*?)\1", r"\2", cleaned)
+        cleaned = re.sub(r"(?<!\w)\*([^*\n]+)\*(?!\w)", r"\1", cleaned)
+        cleaned = cls._redact_notification_secrets(cleaned)
+        cleaned = " ".join(cleaned.split())
+        if not cleaned:
+            return ""
+        # Keep only the first sentence (require whitespace after punctuation so filenames/versions stay intact).
+        # If the first sentence is just a brief heading/exclamation (<25 chars), include the next sentence.
+        parts = re.split(r"(?<=[.!?])\s+", cleaned)
+        concise = parts[0]
+        if len(concise) < 25 and len(parts) > 1:
+            concise = f"{concise} {parts[1]}"
+        if len(concise) <= max_chars:
+            return concise
+        cutoff = concise[: max_chars - 1].rsplit(" ", 1)[0].rstrip(" ,;:-")
+        return (cutoff if len(cutoff) >= max_chars // 2 else concise[: max_chars - 1].rstrip()) + "…"
+
+    @classmethod
+    def _extract_turn_summary(cls, st: SessionState | None) -> str:
+        """Extract a concise one-sentence summary of the most recently completed turn."""
+        if st is None or not st.timeline:
+            return ""
+        last_user_idx = -1
+        for i in range(len(st.timeline) - 1, -1, -1):
+            if st.timeline[i].get("type") == "user":
+                last_user_idx = i
+                break
+        turn_items = st.timeline[last_user_idx + 1 :]
+        for item in reversed(turn_items):
+            if item.get("type") == "assistant":
+                snippet = cls._clean_notification_snippet(str(item.get("text") or ""), max_chars=120)
+                if snippet:
+                    return snippet
+        # Fallback if the turn ran tool calls with no assistant text
+        tools: list[str] = []
+        for item in turn_items:
+            if item.get("type") == "tool_call":
+                label = str(item.get("title") or item.get("name") or "").strip()
+                if label and label not in tools:
+                    tools.append(label)
+        if tools:
+            noun = "action" if len(tools) == 1 else "actions"
+            preview = ", ".join(tools[:3]) + ("…" if len(tools) > 3 else "")
+            return cls._clean_notification_snippet(f"Ran {len(tools)} {noun}: {preview}", max_chars=120)
+        return ""
+
+    @classmethod
+    def _extract_permission_detail(cls, perm: PendingPermission) -> str:
+        tc = perm.params.get("toolCall") if isinstance(perm.params, dict) else None
+        if not isinstance(tc, dict):
+            return ""
+        raw = str(tc.get("title") or tc.get("name") or tc.get("kind") or "").strip()
+        return cls._clean_notification_snippet(raw, max_chars=120)
+
+    @classmethod
+    def _extract_ask_question_detail(cls, update: dict[str, Any], item: dict[str, Any]) -> str:
+        for source in (
+            update.get("args"),
+            update.get("rawInput"),
+            item.get("args"),
+            item.get("rawInput"),
+        ):
+            parsed: dict[str, Any] | None = None
+            if isinstance(source, dict):
+                parsed = source
+            elif isinstance(source, str) and source.strip().startswith("{"):
+                try:
+                    loaded = json.loads(source)
+                    if isinstance(loaded, dict):
+                        parsed = loaded
+                except ValueError:
+                    parsed = None
+            if not parsed:
+                continue
+            questions = parsed.get("questions")
+            if isinstance(questions, list) and questions:
+                first = questions[0]
+                if isinstance(first, dict) and first.get("question"):
+                    return cls._clean_notification_snippet(str(first["question"]), max_chars=120)
+                if isinstance(first, str) and first.strip():
+                    return cls._clean_notification_snippet(first, max_chars=120)
+            if parsed.get("question"):
+                return cls._clean_notification_snippet(str(parsed["question"]), max_chars=120)
+        fallback = str(item.get("title") or "").strip()
+        if fallback and fallback.lower() != "ask_question":
+            return cls._clean_notification_snippet(fallback, max_chars=120)
+        return ""
+
+    @classmethod
+    def _extract_error_detail(cls, exc: BaseException) -> str:
+        first_line = str(exc or "").strip().splitlines()[0] if str(exc or "").strip() else ""
+        return cls._clean_notification_snippet(first_line, max_chars=120)
+
+    def _notify_attention(
+        self,
+        message: str,
+        session_id: str,
+        event: str = "attention",
+        *,
+        detail: str = "",
+    ) -> None:
         """Fire-and-forget Home Assistant notification when the user's preferences match."""
         notifier = self.notifier
         if notifier is None:
@@ -1403,7 +1540,9 @@ class ACPClient:
                 title = str(title_getter() or title)
             except Exception:
                 pass
-        text = f"{message}: {self._session_label(session_id)}"
+        header = f"{message}: {self._session_label(session_id)}"
+        clean_detail = self._clean_notification_snippet(detail, max_chars=120) if detail else ""
+        text = f"{header}\n{clean_detail}" if clean_detail else header
 
         async def _send() -> None:
             try:
@@ -1835,7 +1974,12 @@ class ACPClient:
             {"type": "permission_request", "permission": perm.to_dict()},
         )
         await self._broadcast_session_statuses()
-        self._notify_attention("Needs approval", session_id, "attention")
+        self._notify_attention(
+            "Needs approval",
+            session_id,
+            "attention",
+            detail=self._extract_permission_detail(perm),
+        )
 
     async def respond_permission(
         self,
@@ -2083,7 +2227,12 @@ class ACPClient:
                     if self._loading_session_id != session_id:
                         await self._broadcast_session_statuses()
                         if newly_waiting:
-                            self._notify_attention("Needs your answer", session_id, "attention")
+                            self._notify_attention(
+                                "Needs your answer",
+                                session_id,
+                                "attention",
+                                detail=self._extract_ask_question_detail(update, item),
+                            )
             elif session_id and session_id in self._awaiting_input_sessions:
                 self._mark_asks_answered(st)
                 self._awaiting_input_sessions.discard(session_id)
@@ -3093,7 +3242,7 @@ class ACPClient:
                     self._unread_sessions.add(sid)
                 await self._broadcast_session_statuses()
                 if sid not in self._awaiting_input_sessions:
-                    self._notify_attention("Finished", sid, "finish")
+                    self._notify_attention("Finished", sid, "finish", detail=self._extract_turn_summary(st))
                 await self._emit_session_event(
                     sid,
                     {"type": "background_update", "sessionId": sid, "backgroundActivities": []},
@@ -3126,7 +3275,7 @@ class ACPClient:
                 if not viewed:
                     self._unread_sessions.add(sid)
                 await self._broadcast_session_statuses()
-                self._notify_attention("Failed", sid, "failure")
+                self._notify_attention("Failed", sid, "failure", detail=self._extract_error_detail(exc))
                 err_text = str(exc)
                 logger.warning("Prompt failed on session %s: %s", sid, err_text)
                 if self.auth_required or "auth" in err_text.lower() or "sign in" in err_text.lower():
