@@ -88,7 +88,7 @@ class PerUserNotificationTests(unittest.IsolatedAsyncioTestCase):
                 {
                     "per_user_chats": True,
                     "allowed_non_admin_users": ["alice"],
-                    "notify_service": "notify.mobile_app_phone",
+                    "notify_services": ["notify.mobile_app_phone"],
                 }
             ),
             encoding="utf-8",

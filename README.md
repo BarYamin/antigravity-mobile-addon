@@ -164,7 +164,6 @@ https://github.com/BarYamin/antigravity-mobile-addon#beta
 | `notify_on_finish` / `notify_on_failure` / `notify_on_attention` | `true` | Choose which events notify: chat finished, chat failed, or approval/answer needed |
 | `notify_only_when_away` | `true` | Skip notifications while a visible screen is viewing that chat; turn off to always notify (useful for testing) |
 | `notify_title` | `"Antigravity"` | Custom notification title |
-| `notify_service` | `""` | Legacy single notify service still honored for compatibility (e.g. `notify.mobile_app_your_phone`) |
 | `gemini_api_key` | `""` | Optional Gemini API key (leave empty for Google OAuth) |
 
 ---

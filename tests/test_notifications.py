@@ -177,13 +177,13 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(await notifier.notify("Antigravity", "Finished: Chat"))
         self.assertEqual(poster.calls, [])
 
-        self._write_options({"notify_service": "notify.mobile_app_pixel"})
+        self._write_options({"notify_services": ["notify.mobile_app_pixel"]})
         no_token = HANotifier(options_path=self.options, supervisor_token="", http_post=poster)
         self.assertFalse(await no_token.notify("Antigravity", "Finished: Chat"))
         self.assertEqual(poster.calls, [])
 
     async def test_posts_to_notify_service_and_handles_errors(self) -> None:
-        self._write_options({"notify_service": "notify.mobile_app_pixel"})
+        self._write_options({"notify_services": ["notify.mobile_app_pixel"]})
         poster = FakePoster()
         notifier = HANotifier(options_path=self.options, supervisor_token="tok", http_post=poster)
         self.assertTrue(await notifier.notify("Antigravity", "Finished: Kitchen lights"))
@@ -210,7 +210,6 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
         self._write_options(
             {
                 "notify_services": ["notify.mobile_app_phone", "mobile_app_tablet", "notify.mobile_app_phone"],
-                "notify_service": "notify.mobile_app_legacy",
                 "notify_title": "Home Bot",
                 "notify_on_finish": False,
                 "notify_on_failure": True,
@@ -219,10 +218,7 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
         )
         poster = FakePoster()
         notifier = HANotifier(options_path=self.options, supervisor_token="tok", http_post=poster)
-        self.assertEqual(
-            notifier.service_slugs(),
-            ["mobile_app_phone", "mobile_app_tablet", "mobile_app_legacy"],
-        )
+        self.assertEqual(notifier.service_slugs(), ["mobile_app_phone", "mobile_app_tablet"])
         self.assertEqual(notifier.title(), "Home Bot")
         self.assertFalse(notifier.should_notify("finish", False))
         self.assertTrue(notifier.should_notify("failure", True))
@@ -233,7 +229,6 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
             [
                 "/core/api/services/notify/mobile_app_phone",
                 "/core/api/services/notify/mobile_app_tablet",
-                "/core/api/services/notify/mobile_app_legacy",
             ],
         )
         self.assertEqual(poster.calls[0][1], {"title": "Home Bot", "message": "Done: Kitchen"})
@@ -269,15 +264,14 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
             runner=FakeRunner(),
             http_post=poster,
         )
-        res = await mgr.update_addon_options({"notify_service": "mobile_app_pixel"})
-        self.assertEqual(res["notify_service"], "notify.mobile_app_pixel")
+        res = await mgr.update_addon_options({"notify_services": ["mobile_app_pixel"]})
+        self.assertEqual(res["notify_services"], ["notify.mobile_app_pixel"])
         self.assertEqual(poster.calls[-1][0], "/addons/self/options")
-        self.assertEqual(poster.calls[-1][1]["options"]["notify_service"], "notify.mobile_app_pixel")
+        self.assertEqual(poster.calls[-1][1]["options"]["notify_services"], ["notify.mobile_app_pixel"])
 
         res = await mgr.update_addon_options(
             {
                 "notify_services": ["notify.mobile_app_a", "mobile_app_b", "notify.mobile_app_a"],
-                "notify_service": "",
                 "notify_on_finish": False,
                 "notify_on_failure": False,
                 "notify_on_attention": False,
@@ -286,13 +280,10 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
             }
         )
         self.assertEqual(res["notify_services"], ["notify.mobile_app_a", "notify.mobile_app_b"])
-        self.assertEqual(res["notify_service"], "")
         self.assertFalse(res["notify_on_finish"])
         self.assertFalse(res["notify_only_when_away"])
         self.assertEqual(res["notify_title"], "Home Bot")
 
-        with self.assertRaises(SettingsError):
-            await mgr.update_addon_options({"notify_service": "notify.bad-name!"})
         with self.assertRaises(SettingsError):
             await mgr.update_addon_options({"notify_services": ["notify.bad-name!"]})
         with self.assertRaises(SettingsError):
@@ -305,9 +296,6 @@ class NotifierUnitTests(unittest.IsolatedAsyncioTestCase):
         message = await mgr.run_action("notify_test")
         self.assertEqual(message, "Test notification sent to 2 devices.")
         self.assertEqual(poster.calls[-1][0], "/core/api/services/notify/mobile_app_b")
-
-        res = await mgr.update_addon_options({"notify_service": ""})
-        self.assertEqual(res["notify_service"], "")
 
 
 class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
@@ -481,7 +469,7 @@ class VisibilityWiringTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(tmp.cleanup)
         root = Path(tmp.name)
         options = root / "options.json"
-        options.write_text(json.dumps({"notify_service": ""}), encoding="utf-8")
+        options.write_text(json.dumps({"notify_services": []}), encoding="utf-8")
         notifier = FakeNotifier()
         acp = ACPClient(
             cwd=str(root),

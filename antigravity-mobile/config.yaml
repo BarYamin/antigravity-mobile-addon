@@ -37,7 +37,6 @@ options:
   allowed_non_admin_users: []
   allowed_apps: []
   per_user_chats: false
-  notify_service: ""
   notify_services: []
   notify_on_finish: true
   notify_on_failure: true
@@ -59,7 +58,6 @@ schema:
   allowed_apps:
     - str
   per_user_chats: bool
-  notify_service: str
   notify_services:
     - str
   notify_on_finish: bool

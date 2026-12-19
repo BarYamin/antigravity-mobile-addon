@@ -136,9 +136,6 @@ class HANotifier:
             slug = normalize_notify_service(raw)
             if slug and slug not in slugs:
                 slugs.append(slug)
-        legacy = normalize_notify_service(opts.get("notify_service"))
-        if legacy and legacy not in slugs:
-            slugs.append(legacy)
         return slugs
 
     def service_slug(self) -> str:

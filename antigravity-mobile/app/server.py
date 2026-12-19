@@ -1291,7 +1291,6 @@ async def _handle_settings_command(
                 immediate_keys = {
                     "per_user_chats",
                     "allowed_non_admin_users",
-                    "notify_service",
                     "notify_services",
                     "notify_on_finish",
                     "notify_on_failure",

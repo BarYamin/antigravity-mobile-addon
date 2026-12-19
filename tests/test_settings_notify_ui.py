@@ -85,8 +85,7 @@ const state = {
     data: {
       addon: {
         available: true,
-        notify_service: 'notify.mobile_app_legacy',
-        notify_services: [],
+        notify_services: ['notify.mobile_app_pixel_8'],
         notify_on_finish: true,
         notify_on_failure: true,
         notify_on_attention: true,
@@ -179,17 +178,17 @@ function buttonByText(root, text) {
 
 ctrl.renderSettings();
 
-// Discovered services plus the legacy configured notify_service are listed.
-const legacySwitch = switchByLabel('Mobile app · Legacy');
+// Discovered services reflect the configured notify_services selection.
+const pixelSwitch = switchByLabel('Mobile app · Pixel 8');
 const iphoneSwitch = switchByLabel('Mobile app · iPhone');
-if (!legacySwitch || legacySwitch.attributes['aria-checked'] !== 'true') throw new Error('legacy device not selected');
+if (!pixelSwitch || pixelSwitch.attributes['aria-checked'] !== 'true') throw new Error('Pixel 8 should start selected');
 if (!iphoneSwitch || iphoneSwitch.attributes['aria-checked'] !== 'false') throw new Error('iPhone should start unselected');
 
-// Selecting another device saves the list and clears the legacy single service.
+// Selecting another device saves the list.
 iphoneSwitch.trigger('click');
 
 // Toggling off a selected device updates the list.
-switchByLabel('Mobile app · Legacy').trigger('click');
+switchByLabel('Mobile app · Pixel 8').trigger('click');
 
 // Event toggle.
 switchByLabel('Chat finished').trigger('click');
@@ -201,7 +200,7 @@ titleInput.trigger('input');
 buttonByText(rowContaining(titleInput), 'Save').trigger('click');
 
 // Manual custom service add.
-const customInput = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-notify-service')[0];
+const customInput = findAll(settingsBody, (el) => el.attributes && el.attributes.id === 'set-notify-custom')[0];
 customInput.value = 'notify.mobile_app_custom';
 customInput.trigger('input');
 buttonByText(rowContaining(customInput), 'Add').trigger('click');
@@ -224,8 +223,7 @@ class SettingsNotifyUiTests(unittest.TestCase):
                     "type": "settings_update",
                     "scope": "addon",
                     "patch": {
-                        "notify_services": ["notify.mobile_app_legacy", "notify.mobile_app_iphone"],
-                        "notify_service": "",
+                        "notify_services": ["notify.mobile_app_pixel_8", "notify.mobile_app_iphone"],
                     },
                 },
                 {
@@ -233,7 +231,6 @@ class SettingsNotifyUiTests(unittest.TestCase):
                     "scope": "addon",
                     "patch": {
                         "notify_services": ["notify.mobile_app_iphone"],
-                        "notify_service": "",
                     },
                 },
                 {
@@ -251,7 +248,6 @@ class SettingsNotifyUiTests(unittest.TestCase):
                     "scope": "addon",
                     "patch": {
                         "notify_services": ["notify.mobile_app_iphone", "notify.mobile_app_custom"],
-                        "notify_service": "",
                     },
                 },
                 {

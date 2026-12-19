@@ -50,7 +50,6 @@ ADDON_OPTION_TYPES: dict[str, Any] = {
     "allowed_non_admin_users": list,
     "allowed_apps": list,
     "per_user_chats": bool,
-    "notify_service": str,
     "notify_services": list,
     "notify_on_finish": bool,
     "notify_on_failure": bool,
@@ -359,14 +358,7 @@ class SettingsManager:
                 value = value.strip()
                 if key == "working_directory" and not value.startswith("/"):
                     raise SettingsError("working_directory must be an absolute path")
-                if key == "notify_service":
-                    slug = normalize_notify_service(value)
-                    if value and not slug:
-                        raise SettingsError(
-                            "notify_service must be a notify service name like notify.mobile_app_pixel"
-                        )
-                    value = f"notify.{slug}" if slug else ""
-                elif key == "notify_title":
+                if key == "notify_title":
                     if len(value) > 100:
                         raise SettingsError("notify_title must be 100 characters or fewer")
             elif kind is list:

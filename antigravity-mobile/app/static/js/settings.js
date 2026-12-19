@@ -408,11 +408,8 @@
     }
 
     function configuredNotifyServices(addon) {
-      const merged = [];
-      if (Array.isArray(addon.notify_services)) merged.push(...addon.notify_services);
-      if (addon.notify_service) merged.push(addon.notify_service);
       const out = [];
-      merged.forEach((raw) => {
+      (Array.isArray(addon.notify_services) ? addon.notify_services : []).forEach((raw) => {
         const service = normalizeNotifyService(raw);
         if (service && !out.includes(service)) out.push(service);
       });
@@ -1164,10 +1161,10 @@
         const next = on
           ? current.includes(target) ? current : [...current, target]
           : current.filter((item) => item !== target);
-        addonUpdate({ notify_services: next, notify_service: "" });
+        addonUpdate({ notify_services: next });
       };
       const addNotifyService = () => {
-        const service = normalizeNotifyService(takeDraft("notify-service", ""));
+        const service = normalizeNotifyService(takeDraft("notify-custom", ""));
         if (!service) {
           state.settings.notice = { ok: false, text: "Enter a notify service like notify.mobile_app_your_phone" };
           renderSettings();
@@ -1332,11 +1329,11 @@
           h(
             "div",
             { class: "set-row set-field" },
-            labelBlock("Custom notify service", "notify_service", "Not listed? Enter a service like notify.mobile_app_your_phone and tap Add."),
+            labelBlock("Add notify service manually", null, "Not listed? Enter a service like notify.mobile_app_your_phone and tap Add."),
             h(
               "div",
               { class: "set-inline" },
-              draftInput("notify-service", {
+              draftInput("notify-custom", {
                 placeholder: "notify.mobile_app_your_phone",
                 disabled: !addon.available,
                 onEnter: addNotifyService,
