@@ -188,19 +188,48 @@
     return out.join("");
   }
 
+  // navigator.clipboard needs HTTPS; the textarea fallback also works on plain-HTTP LAN Ingress.
+  async function copyText(text) {
+    const value = String(text || "");
+    if (!value) return false;
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(value);
+        return true;
+      }
+    } catch {
+      // fall through to execCommand fallback
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = value;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    } catch {
+      return false;
+    }
+  }
+
   function wireCopyButtons(root, { showToast, onOpenArtifact } = {}) {
     const toast = typeof showToast === "function" ? showToast : () => {};
     root.querySelectorAll(".copy-code-btn").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const codeEl = btn.closest(".code-block")?.querySelector("code");
         if (!codeEl) return;
-        try {
-          await navigator.clipboard.writeText(codeEl.textContent || "");
-          btn.textContent = "Copied";
-          setTimeout(() => (btn.textContent = "Copy"), 1500);
-        } catch {
+        const ok = await copyText(codeEl.textContent || "");
+        if (!ok) {
           toast("Copy unavailable");
+          return;
         }
+        btn.textContent = "Copied";
+        setTimeout(() => (btn.textContent = "Copy"), 1500);
       });
     });
 
@@ -219,12 +248,8 @@
           onOpenArtifact(artMatch[2], artMatch[1]);
           return;
         }
-        try {
-          await navigator.clipboard.writeText(filePath);
-          toast("Copied " + filePath);
-        } catch {
-          toast(filePath);
-        }
+        const ok = await copyText(filePath);
+        toast(ok ? "Copied " + filePath : filePath);
       });
     });
   }
@@ -233,6 +258,7 @@
     escapeHtml,
     renderInline,
     renderMarkdown,
+    copyText,
     wireCopyButtons,
   };
 })();
