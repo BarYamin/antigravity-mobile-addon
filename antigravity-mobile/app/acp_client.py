@@ -1407,7 +1407,16 @@ class ACPClient:
 
         async def _send() -> None:
             try:
-                await notifier.notify(title, text)
+                import inspect
+
+                params = inspect.signature(notifier.notify).parameters
+                accepts_sid = "session_id" in params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+                if accepts_sid:
+                    await notifier.notify(title, text, session_id=session_id)
+                else:
+                    await notifier.notify(title, text)
             except Exception as exc:
                 logger.warning("Notification failed: %s", exc)
 
