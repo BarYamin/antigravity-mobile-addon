@@ -2,6 +2,11 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.9.0-beta.2
+- **Notification Deep-Links (Open Antigravity Tab & Target Conversation)**:
+  - Resolves this add-on's exact Home Assistant panel URL (`/{slug}` when *Show in sidebar* is enabled, or `/hassio/ingress/{slug}` otherwise) via Supervisor `/addons/self/info` and attaches Android (`data.clickAction`), iOS (`data.url`), and per-chat (`data.tag`) metadata for `mobile_app_*` notify targets (leaving non-mobile services untouched)
+  - Subscribes to Home Assistant's native Ingress `postMessage` route bridge (`home-assistant/subscribe-properties` → `home-assistant/properties`, with same-origin top-path fallback) in `app.js` so tapping a notification opens Antigravity directly into the relevant conversation — both on cold start and when Antigravity is already open on another chat — while replacing the URL cleanly afterward
+
 ## 1.9.0-beta.1
 - **Customizable Home Assistant Notifications with Device Discovery & Test** ([#22](https://github.com/BarYamin/antigravity-mobile-addon/pull/22) by @domgrimm):
   - Automatically discovers Home Assistant `notify.*` devices (Mobile Companion App phones, persistent notifications, etc.) in **Settings → Account & system → Notifications** with multi-device selection (`notify_services`), manual custom service entry, and a **Send test** button
