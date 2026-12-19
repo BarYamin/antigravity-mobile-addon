@@ -515,9 +515,13 @@ class ACPClient:
         meta_path: str | Path | None = None,
         allow_turbo: bool = False,
         settings_path: str | Path | None = None,
+        notifier: Any = None,
     ) -> None:
         self.cwd = cwd
         self.allow_turbo = bool(allow_turbo)
+        self.notifier = notifier
+        self._view_checker: Callable[[str], bool] | None = None
+        self._notify_tasks: set[asyncio.Task[Any]] = set()
         self.default_mode = default_mode
         if default_mode == "turbo" and not self.allow_turbo:
             logger.warning(
@@ -621,9 +625,14 @@ class ACPClient:
         if not self.can_access_session(session_id, user_id=user_id, is_admin=is_admin):
             raise PermissionError("You do not have access to this conversation")
 
-    def _is_session_viewed(self, session_id: str) -> bool:
+    def _is_session_viewed(self, session_id: str | None) -> bool:
         if not session_id:
             return False
+        if self._view_checker is not None:
+            try:
+                return bool(self._view_checker(session_id))
+            except Exception:
+                return False
         has_legacy = any(sub.user_context is None for sub in self._subscribers)
         if (has_legacy or not self._subscribers) and session_id == self.active_session_id:
             return True
@@ -1362,6 +1371,59 @@ class ACPClient:
 
         return unsubscribe
 
+    def set_view_checker(self, checker: Callable[[str], bool] | None) -> None:
+        """Register a callback telling whether a visible client is viewing a session."""
+        self._view_checker = checker
+
+    def _session_label(self, session_id: str) -> str:
+        st = self._session_states.get(session_id)
+        title = (st.title if st else "") or (self.session_title if session_id == self.active_session_id else "")
+        return " ".join(str(title or "").split())[:80] or "New Chat"
+
+    def _notify_attention(self, message: str, session_id: str, event: str = "attention") -> None:
+        """Fire-and-forget Home Assistant notification when the user's preferences match."""
+        notifier = self.notifier
+        if notifier is None:
+            return
+        viewed = self._is_session_viewed(session_id)
+        should_notify = getattr(notifier, "should_notify", None)
+        if callable(should_notify):
+            try:
+                if not should_notify(event, viewed):
+                    return
+            except Exception as exc:
+                logger.debug("Notification preference check failed: %s", exc)
+                return
+        elif viewed:
+            return
+        title = "Antigravity"
+        title_getter = getattr(notifier, "title", None)
+        if callable(title_getter):
+            try:
+                title = str(title_getter() or title)
+            except Exception:
+                pass
+        text = f"{message}: {self._session_label(session_id)}"
+
+        async def _send() -> None:
+            try:
+                import inspect
+
+                params = inspect.signature(notifier.notify).parameters
+                accepts_sid = "session_id" in params or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()
+                )
+                if accepts_sid:
+                    await notifier.notify(title, text, session_id=session_id)
+                else:
+                    await notifier.notify(title, text)
+            except Exception as exc:
+                logger.warning("Notification failed: %s", exc)
+
+        task = asyncio.create_task(_send(), name="agy-notify")
+        self._notify_tasks.add(task)
+        task.add_done_callback(self._notify_tasks.discard)
+
     async def _broadcast(
         self,
         event: dict[str, Any],
@@ -1542,6 +1604,10 @@ class ACPClient:
             if not task.done():
                 task.cancel()
         self._btw_tasks.clear()
+        for task in list(self._notify_tasks):
+            if not task.done():
+                task.cancel()
+        self._notify_tasks.clear()
         for btw in list(self._btw_by_fork.values()):
             if btw.status == "running":
                 btw.status = "cancelled"
@@ -1769,6 +1835,7 @@ class ACPClient:
             {"type": "permission_request", "permission": perm.to_dict()},
         )
         await self._broadcast_session_statuses()
+        self._notify_attention("Needs approval", session_id, "attention")
 
     async def respond_permission(
         self,
@@ -2011,9 +2078,12 @@ class ACPClient:
             tc_id = str(item.get("toolCallId") or "")
             if "ask_question" in tc_name:
                 if session_id and kind == "tool_call" and tc_id not in st.answered_ask_ids:
+                    newly_waiting = session_id not in self._awaiting_input_sessions
                     self._awaiting_input_sessions.add(session_id)
                     if self._loading_session_id != session_id:
                         await self._broadcast_session_statuses()
+                        if newly_waiting:
+                            self._notify_attention("Needs your answer", session_id, "attention")
             elif session_id and session_id in self._awaiting_input_sessions:
                 self._mark_asks_answered(st)
                 self._awaiting_input_sessions.discard(session_id)
@@ -3018,9 +3088,12 @@ class ACPClient:
                     )
                     return
 
-                if not self._is_session_viewed(sid) and sid not in self._awaiting_input_sessions:
+                viewed = self._is_session_viewed(sid)
+                if not viewed and sid not in self._awaiting_input_sessions:
                     self._unread_sessions.add(sid)
                 await self._broadcast_session_statuses()
+                if sid not in self._awaiting_input_sessions:
+                    self._notify_attention("Finished", sid, "finish")
                 await self._emit_session_event(
                     sid,
                     {"type": "background_update", "sessionId": sid, "backgroundActivities": []},
@@ -3049,9 +3122,11 @@ class ACPClient:
             except Exception as exc:
                 self._running_tasks.pop(sid, None)
                 st.background_activities.clear()
-                if not self._is_session_viewed(sid):
+                viewed = self._is_session_viewed(sid)
+                if not viewed:
                     self._unread_sessions.add(sid)
                 await self._broadcast_session_statuses()
+                self._notify_attention("Failed", sid, "failure")
                 err_text = str(exc)
                 logger.warning("Prompt failed on session %s: %s", sid, err_text)
                 if self.auth_required or "auth" in err_text.lower() or "sign in" in err_text.lower():

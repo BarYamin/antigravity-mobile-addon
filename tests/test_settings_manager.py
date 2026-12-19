@@ -65,7 +65,24 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         self.tmp.cleanup()
 
     def make(self, token: str = "tok") -> SettingsManager:
-        async def fake_get(_path: str) -> tuple[int, dict]:
+        async def fake_get(path: str) -> tuple[int, dict | list]:
+            if path == "/core/api/services":
+                return (
+                    200,
+                    [
+                        {
+                            "domain": "notify",
+                            "services": {
+                                "mobile_app_pixel_8": {
+                                    "name": "Send a notification to Pixel 8",
+                                    "description": "Send a notification to Pixel 8",
+                                },
+                                "notify": {"name": "Notify"},
+                                "persistent_notification": {"name": "Persistent Notification"},
+                            },
+                        }
+                    ],
+                )
             return (200, {"data": {"addons": []}})
 
         app_mgr = AppIntegrationManager(
@@ -80,6 +97,7 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
             supervisor_token=token,
             runner=self.runner,
             http_post=self.poster,
+            http_get=fake_get,
             app_mgr=app_mgr,
         )
 
@@ -203,7 +221,55 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snap["plugins"], [{"name": "p1", "version": "1.0", "source": "", "description": "", "enabled": False}])
         self.assertEqual(snap["conversations"], {"count": 48, "size": "214.0 MB"})
         self.assertFalse(snap["remote"]["active"])
+        self.assertEqual(
+            snap["notify_services"],
+            [
+                {
+                    "slug": "mobile_app_pixel_8",
+                    "service": "notify.mobile_app_pixel_8",
+                    "name": "Mobile app · Pixel 8",
+                    "description": "Send a notification to Pixel 8",
+                },
+                {
+                    "slug": "notify",
+                    "service": "notify.notify",
+                    "name": "All notify services",
+                    "description": "",
+                },
+                {
+                    "slug": "persistent_notification",
+                    "service": "notify.persistent_notification",
+                    "name": "Home Assistant notifications",
+                    "description": "",
+                },
+            ],
+        )
         self.assertEqual(snap["errors"], {})
+
+    async def test_remote_control_parses_background_process_status(self) -> None:
+        self.runner.replies = {
+            ("remote-control", "status"): (
+                0,
+                "Daemon status: active (background process, PID 4242)\n"
+                "Instance name: dev-server (find it at https://antigravity.google.com)\n"
+                "Signed in as: user@example.com\n",
+                "",
+            ),
+        }
+        snap = await self.make().snapshot()
+        self.assertEqual(snap["remote"], {"active": True, "status": "active", "instance": "dev-server"})
+        self.assertEqual(snap["errors"], {})
+
+        self.runner.replies = {
+            ("remote-control", "status"): (
+                0,
+                "Daemon status: active\n"
+                "Instance name: not assigned yet; the daemon generates one on its first start.\n",
+                "",
+            ),
+        }
+        remote = await self.make().remote_control()
+        self.assertEqual(remote, {"active": True, "status": "active", "instance": ""})
 
     async def test_snapshot_reports_cli_errors_per_section(self) -> None:
         self.runner.replies = {("mcp", "list"): (1, "", "boom")}

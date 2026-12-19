@@ -2,6 +2,20 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.9.0
+- **Customizable Home Assistant Notifications with Device Discovery, Test & Deep-Links** ([#22](https://github.com/BarYamin/antigravity-mobile-addon/pull/22) by @domgrimm):
+  - Automatically discovers Home Assistant `notify.*` devices (Mobile Companion App phones, persistent notifications, etc.) in **Settings → Account & system → Notifications** with multi-device selection (`notify_services`), manual custom service entry, and a **Send test** button
+  - Adds per-event toggles (`notify_on_finish`, `notify_on_failure`, `notify_on_attention`), customizable notification title (`notify_title`), and `visibilitychange`/`pagehide` screen-visibility tracking (`notify_only_when_away`) so locked or backgrounded phones still get notified
+  - **Direct conversation deep-links:** Companion App notifications (`mobile_app_*`) attach Android `clickAction`, iOS `url`, and per-chat `tag` metadata pointing to `/{slug}/chat/{session_id}` (or `/{slug}` for test alerts); `app.js` subscribes to Home Assistant's native Ingress `postMessage` route bridge so tapping a notification opens Antigravity directly into that conversation on cold start or while already open on another chat
+- **Per-Reply Copy Button & Plain-HTTP Clipboard Fallback** ([#17](https://github.com/BarYamin/antigravity-mobile-addon/pull/17), [#18](https://github.com/BarYamin/antigravity-mobile-addon/pull/18) by @domgrimm):
+  - Added a **Copy** pill in each assistant reply footer alongside **⑂ Fork** and the message timestamp (and fixed the `.msg-assistant-footer` flex selector)
+  - Consolidated `AgMarkdown.copyText()` with a `textarea`/`execCommand("copy")` fallback so code-block **Copy**, reply **Copy**, and tap-to-copy `file://` badges all work on plain-HTTP LAN Home Assistant installs
+- **O(1) Streaming Bubble Redraws** ([#16](https://github.com/BarYamin/antigravity-mobile-addon/pull/16) by @domgrimm):
+  - Updates only the active streaming assistant or reasoning bubble as chunks arrive instead of re-rendering the entire timeline on every token, improving mobile scrolling and reducing CPU/battery usage on long chats
+- **Remote Control Status Parsing & Bundled `agy 1.6.1`** ([#21](https://github.com/BarYamin/antigravity-mobile-addon/pull/21) by @domgrimm):
+  - Fixed `agy remote-control status` parsing in containerized background-process mode (`active (background process, PID ...)`) and unassigned instance names
+  - Prebuilt images bundle **`agy 1.6.1`** (per-turn fork fix, deterministic MCP tool sorting, faster conversation listing and headless CLI calls, symlinked skills/rules fix, multimodal `read_file`)
+
 ## 1.8.0
 - **PDF, Audio & File Attachments**:
   - Expanded the paperclip attachment picker (and paste/drag-and-drop) beyond images to accept **PDFs**, **audio clips**, and **UTF-8 text/YAML/JSON/CSV/log/code files** (up to 4 attachments per prompt; 10 MB binary / 512 KB text cap)

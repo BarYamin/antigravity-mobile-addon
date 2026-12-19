@@ -91,6 +91,10 @@
   const state = {
     ws: null,
     wsConnected: false,
+    hasSynced: false,
+    pendingDeepLinkSessionId: null,
+    haRoutePrefix: "",
+    lastDeepLinkKey: "",
     reconnectTimer: null,
     reconnectAttempt: 0,
     acpConnected: false,
@@ -406,29 +410,7 @@
   }
 
   async function copyTextFallback(text) {
-    if (!text) return false;
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch {
-      // fall through to execCommand fallback for plain-HTTP LAN Ingress
-    }
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      const ok = document.execCommand("copy");
-      document.body.removeChild(ta);
-      return ok;
-    } catch {
-      return false;
-    }
+    return markdown.copyText(text);
   }
 
   els.btnCloseLogin.addEventListener("click", closeLoginModal);
@@ -475,6 +457,7 @@
       state.wsConnected = true;
       state.reconnectAttempt = 0;
       setConnStatus(state.acpConnected ? "online" : "connecting");
+      sendVisibility(document.visibilityState !== "hidden");
       sendWS({ type: "list_sessions" });
       if (state.settings.page) sendWS({ type: "settings_get" });
     });
@@ -519,15 +502,24 @@
     return true;
   }
 
+  function sendVisibility(visible) {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify({ type: "set_visible", visible: Boolean(visible) }));
+    }
+  }
+
   function setConnStatus(mode) {
     els.connDot.className = "conn-dot " + mode;
     els.connDot.title =
       mode === "online" ? "Connected" : mode === "connecting" ? "Connecting…" : "Disconnected";
   }
 
-  // Re-sync cleanly when mobile app returns from background
+  // Re-sync cleanly when mobile app returns from background. Also tell the server when
+  // the screen is hidden so completion notifications still fire on a locked phone.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
+    const visible = document.visibilityState === "visible";
+    sendVisibility(visible);
+    if (visible) {
       if (!state.wsConnected) {
         connectWS();
       } else {
@@ -535,6 +527,131 @@
       }
     }
   });
+  window.addEventListener("pagehide", () => sendVisibility(false));
+
+  // ========================================================================
+  // Home Assistant Ingress Route Bridge (Notification Deep-Links)
+  // ========================================================================
+
+  const DEEP_LINK_PATH_RE = /\/chat\/([A-Za-z0-9_-]{1,128})(?:\/|$)/;
+  const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+  const SAFE_ROUTE_PREFIX_RE = /^\/[A-Za-z0-9_/-]+$/;
+
+  function extractDeepLinkSessionId(pathOrSearch) {
+    const raw = String(pathOrSearch || "");
+    const m = raw.match(DEEP_LINK_PATH_RE);
+    if (m && SAFE_SESSION_ID_RE.test(m[1])) return m[1];
+    try {
+      const params = new URLSearchParams(raw.startsWith("?") ? raw : "");
+      const q = (params.get("session") || "").trim();
+      if (q && SAFE_SESSION_ID_RE.test(q)) return q;
+    } catch {
+      // ignore malformed query string
+    }
+    return "";
+  }
+
+  function clearDeepLinkRoute() {
+    if (
+      window.parent &&
+      window.parent !== window &&
+      state.haRoutePrefix &&
+      SAFE_ROUTE_PREFIX_RE.test(state.haRoutePrefix) &&
+      !state.haRoutePrefix.startsWith("//")
+    ) {
+      try {
+        window.parent.postMessage(
+          {
+            type: "home-assistant/navigate",
+            path: state.haRoutePrefix,
+            options: { replace: true },
+          },
+          window.location.origin
+        );
+      } catch {
+        // ignore if parent window is unavailable
+      }
+    }
+  }
+
+  function applyPendingDeepLink() {
+    const targetSid = state.pendingDeepLinkSessionId;
+    if (!targetSid || !state.wsConnected || !state.acpConnected || !state.hasSynced || state.authRequired) {
+      return;
+    }
+    state.pendingDeepLinkSessionId = null;
+    closeDrawer();
+    showChatView();
+    if (state.sessionId === targetSid) {
+      clearDeepLinkRoute();
+      scrollToBottom(true);
+      return;
+    }
+    const existing = state.sessions.find((s) => s.sessionId === targetSid);
+    const title = (existing && existing.title) || "Conversation";
+    if (sendWS({ type: "load_session", sessionId: targetSid, title })) {
+      setSessionLoading(targetSid, title);
+      clearDeepLinkRoute();
+    }
+  }
+
+  function queueDeepLinkSession(sid, routePrefix, key) {
+    const cleanSid = String(sid || "").trim();
+    if (!cleanSid || !SAFE_SESSION_ID_RE.test(cleanSid)) return;
+    const prefix = String(routePrefix || "").trim().replace(/\/+$/, "");
+    if (prefix && SAFE_ROUTE_PREFIX_RE.test(prefix) && !prefix.startsWith("//")) {
+      state.haRoutePrefix = prefix;
+    }
+    const dedupe = String(key || cleanSid);
+    if (dedupe === state.lastDeepLinkKey) return;
+    state.lastDeepLinkKey = dedupe;
+    state.pendingDeepLinkSessionId = cleanSid;
+    applyPendingDeepLink();
+  }
+
+  function initHaIngressBridge() {
+    const ownSid =
+      extractDeepLinkSessionId(window.location.pathname) ||
+      extractDeepLinkSessionId(window.location.search);
+    if (ownSid) {
+      queueDeepLinkSession(ownSid, "", window.location.pathname + window.location.search);
+    }
+    if (!window.parent || window.parent === window) return;
+
+    // Fallback for HA versions without postMessage properties: read same-origin top path
+    try {
+      const topPath = String(window.top.location.pathname || "");
+      const m = topPath.match(/^(\/(?:app\/)?[A-Za-z0-9_-]+)\/chat\/([A-Za-z0-9_-]{1,128})(?:\/|$)/);
+      if (m) {
+        queueDeepLinkSession(m[2], m[1], topPath);
+      }
+    } catch {
+      // cross-origin parent; rely on postMessage below
+    }
+
+    window.addEventListener("message", (event) => {
+      if (event.source !== window.parent || event.origin !== window.location.origin) return;
+      const data = event.data;
+      if (!data || data.type !== "home-assistant/properties" || !data.route) return;
+      const prefix = String(data.route.prefix || "");
+      const path = String(data.route.path || "");
+      const sid = extractDeepLinkSessionId(path);
+      if (sid) {
+        queueDeepLinkSession(sid, prefix, prefix + path);
+      } else if (!path || path === "/") {
+        state.lastDeepLinkKey = "";
+      }
+    });
+
+    try {
+      window.parent.postMessage(
+        { type: "home-assistant/subscribe-properties" },
+        window.location.origin
+      );
+    } catch {
+      // ignore if parent rejects postMessage
+    }
+  }
 
   // ========================================================================
   // Server Event Handling
@@ -655,12 +772,12 @@
         break;
       case "thought_chunk":
         appendTimelineText("thought", msg.text || "");
-        renderTimeline();
+        updateStreamingText("thought");
         scrollToBottom();
         break;
       case "assistant_chunk":
         appendTimelineText("assistant", msg.text || "", msg.timestamp, msg.messageId);
-        renderTimeline();
+        updateStreamingText("assistant");
         scrollToBottom();
         break;
       case "user_chunk":
@@ -955,8 +1072,10 @@
       hideBanner();
     }
 
+    state.hasSynced = true;
     if (state.settings.page) renderSettings();
     scrollToBottom(true);
+    applyPendingDeepLink();
   }
 
   function setAgentVersion(version) {
@@ -996,6 +1115,78 @@
       }
     }
     state.timeline.push(tc);
+  }
+
+  function populateAssistantBubble(div, item) {
+    div.innerHTML = renderMarkdown(item.text || "");
+    wireCopyButtons(div);
+    const footer = document.createElement("div");
+    footer.className = "msg-assistant-footer";
+    if (item.text) {
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "msg-copy-btn";
+      copyBtn.textContent = "Copy";
+      copyBtn.setAttribute("aria-label", "Copy reply");
+      copyBtn.addEventListener("click", async () => {
+        const ok = await copyTextFallback(item.text);
+        if (!ok) {
+          showToast("Copy unavailable");
+          return;
+        }
+        copyBtn.textContent = "Copied";
+        setTimeout(() => {
+          copyBtn.textContent = "Copy";
+        }, 1500);
+      });
+      footer.appendChild(copyBtn);
+    }
+    if (item.messageId && state.sessionId) {
+      const fBtn = document.createElement("button");
+      fBtn.type = "button";
+      fBtn.className = "msg-fork-btn";
+      fBtn.textContent = "⑂ Fork";
+      fBtn.title = "Fork conversation from this message";
+      fBtn.disabled = Boolean(state.isRunning || state.loadingSessionId);
+      fBtn.addEventListener("click", () => {
+        if (state.isRunning || state.loadingSessionId) return;
+        setSessionLoading(state.sessionId, "Forking conversation…");
+        sendWS({ type: "fork_session", sessionId: state.sessionId, messageId: item.messageId });
+      });
+      footer.appendChild(fBtn);
+    }
+    const timeEl = createMessageTimeEl(item.timestamp);
+    if (timeEl) footer.appendChild(timeEl);
+    if (footer.childElementCount) div.appendChild(footer);
+  }
+
+  // Streaming fast path: while a reply or reasoning stream grows, redraw only the last
+  // bubble instead of rebuilding every message in the timeline on each chunk.
+  function updateStreamingText(role) {
+    const idx = state.timeline.length - 1;
+    const item = state.timeline[idx];
+    const lastEl = els.timeline.lastElementChild;
+    const expectedClass = role === "assistant" ? "msg-assistant" : "thought-card";
+    if (
+      !item ||
+      item.type !== role ||
+      !lastEl ||
+      !lastEl.classList.contains(expectedClass) ||
+      lastEl.dataset.idx !== String(idx)
+    ) {
+      renderTimeline();
+      return;
+    }
+    if (role === "assistant") {
+      populateAssistantBubble(lastEl, item);
+      return;
+    }
+    const body = lastEl.querySelector(".thought-body");
+    if (!body) {
+      renderTimeline();
+      return;
+    }
+    body.textContent = item.text || "";
   }
 
   function upsertPlan(entries) {
@@ -1564,6 +1755,7 @@
         const key = "thought-" + idx;
         const details = document.createElement("details");
         details.className = "thought-card";
+        details.dataset.idx = String(idx);
         details.setAttribute("data-key", key);
         if (openKeys.has(key)) details.open = true;
 
@@ -1578,29 +1770,8 @@
       } else if (item.type === "assistant") {
         const div = document.createElement("div");
         div.className = "msg-assistant";
-        div.innerHTML = renderMarkdown(item.text || "");
-        wireCopyButtons(div);
-        const timeEl = createMessageTimeEl(item.timestamp);
-        if (item.messageId && state.sessionId) {
-          const foot = document.createElement("div");
-          foot.className = "msg-assistant-footer";
-          const fBtn = document.createElement("button");
-          fBtn.type = "button";
-          fBtn.className = "msg-fork-btn";
-          fBtn.textContent = "⑂ Fork";
-          fBtn.title = "Fork conversation from this message";
-          fBtn.disabled = Boolean(state.isRunning || state.loadingSessionId);
-          fBtn.addEventListener("click", () => {
-            if (state.isRunning || state.loadingSessionId) return;
-            setSessionLoading(state.sessionId, "Forking conversation…");
-            sendWS({ type: "fork_session", sessionId: state.sessionId, messageId: item.messageId });
-          });
-          foot.appendChild(fBtn);
-          if (timeEl) foot.appendChild(timeEl);
-          div.appendChild(foot);
-        } else if (timeEl) {
-          div.appendChild(timeEl);
-        }
+        div.dataset.idx = String(idx);
+        populateAssistantBubble(div, item);
         frag.appendChild(div);
       } else if (item.type === "plan") {
         frag.appendChild(renderPlanCard(item));
@@ -2983,6 +3154,7 @@
 
   initSafeArea();
   initTheme();
+  initHaIngressBridge();
   voice.syncButtonVisibility();
   connectWS();
 })();
