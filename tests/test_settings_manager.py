@@ -205,6 +205,31 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(snap["remote"]["active"])
         self.assertEqual(snap["errors"], {})
 
+    async def test_remote_control_parses_background_process_status(self) -> None:
+        self.runner.replies = {
+            ("remote-control", "status"): (
+                0,
+                "Daemon status: active (background process, PID 4242)\n"
+                "Instance name: dev-server (find it at https://antigravity.google.com)\n"
+                "Signed in as: user@example.com\n",
+                "",
+            ),
+        }
+        snap = await self.make().snapshot()
+        self.assertEqual(snap["remote"], {"active": True, "status": "active", "instance": "dev-server"})
+        self.assertEqual(snap["errors"], {})
+
+        self.runner.replies = {
+            ("remote-control", "status"): (
+                0,
+                "Daemon status: active\n"
+                "Instance name: not assigned yet; the daemon generates one on its first start.\n",
+                "",
+            ),
+        }
+        remote = await self.make().remote_control()
+        self.assertEqual(remote, {"active": True, "status": "active", "instance": ""})
+
     async def test_snapshot_reports_cli_errors_per_section(self) -> None:
         self.runner.replies = {("mcp", "list"): (1, "", "boom")}
         snap = await self.make().snapshot()

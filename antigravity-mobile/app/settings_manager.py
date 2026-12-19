@@ -524,13 +524,21 @@ class SettingsManager:
     async def remote_control(self) -> dict[str, Any]:
         out = await self._agy("remote-control", "status", timeout=10)
         status = ""
+        active = False
         name = ""
-        for line in out.splitlines():
-            if line.lower().startswith("daemon status:"):
-                status = line.split(":", 1)[1].strip().lower()
-            elif line.lower().startswith("instance name:"):
-                name = re.sub(r"\s*\(.*\)$", "", line.split(":", 1)[1].strip())
-        return {"active": status == "active", "status": status or "unknown", "instance": name}
+        for raw_line in out.splitlines():
+            line = raw_line.strip()
+            lower = line.lower()
+            if lower.startswith("daemon status:"):
+                raw_status = line.split(":", 1)[1].strip().lower()
+                # Containers without a systemd user bus report:
+                # "active (background process, PID 1234)" instead of bare "active".
+                active = raw_status == "active" or raw_status.startswith(("active (", "active("))
+                status = "active" if active else (raw_status or "unknown")
+            elif lower.startswith("instance name:"):
+                value = re.sub(r"\s*\(.*\)$", "", line.split(":", 1)[1].strip())
+                name = "" if value.lower().startswith("not assigned yet") else value
+        return {"active": active, "status": status or "unknown", "instance": name}
 
     # ------------------------------------------------------------------
     # Actions
