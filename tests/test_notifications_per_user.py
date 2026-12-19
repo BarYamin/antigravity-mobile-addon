@@ -159,7 +159,7 @@ class PerUserNotificationTests(unittest.IsolatedAsyncioTestCase):
         await ws.send_json({"type": "prompt", "text": "ping again"})
         await recv_type(ws, "turn_end")
         await flush_notifications()
-        self.assertIn(("Antigravity", "Finished: New Chat"), notifier.calls)
+        self.assertIn(("Antigravity", "Finished: New Chat\nDone"), notifier.calls)
 
         # Returning to the app marks the chat viewed again
         await ws.send_json({"type": "set_visible", "visible": True})
