@@ -453,6 +453,7 @@
       state.wsConnected = true;
       state.reconnectAttempt = 0;
       setConnStatus(state.acpConnected ? "online" : "connecting");
+      sendVisibility(document.visibilityState !== "hidden");
       sendWS({ type: "list_sessions" });
       if (state.settings.page) sendWS({ type: "settings_get" });
     });
@@ -497,15 +498,24 @@
     return true;
   }
 
+  function sendVisibility(visible) {
+    if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+      state.ws.send(JSON.stringify({ type: "set_visible", visible: Boolean(visible) }));
+    }
+  }
+
   function setConnStatus(mode) {
     els.connDot.className = "conn-dot " + mode;
     els.connDot.title =
       mode === "online" ? "Connected" : mode === "connecting" ? "Connecting…" : "Disconnected";
   }
 
-  // Re-sync cleanly when mobile app returns from background
+  // Re-sync cleanly when mobile app returns from background. Also tell the server when
+  // the screen is hidden so completion notifications still fire on a locked phone.
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
+    const visible = document.visibilityState === "visible";
+    sendVisibility(visible);
+    if (visible) {
       if (!state.wsConnected) {
         connectWS();
       } else {
@@ -513,6 +523,7 @@
       }
     }
   });
+  window.addEventListener("pagehide", () => sendVisibility(false));
 
   // ========================================================================
   // Server Event Handling
