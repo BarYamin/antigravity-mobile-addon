@@ -91,6 +91,10 @@
   const state = {
     ws: null,
     wsConnected: false,
+    hasSynced: false,
+    pendingDeepLinkSessionId: null,
+    haRoutePrefix: "",
+    lastDeepLinkKey: "",
     reconnectTimer: null,
     reconnectAttempt: 0,
     acpConnected: false,
@@ -526,6 +530,130 @@
   window.addEventListener("pagehide", () => sendVisibility(false));
 
   // ========================================================================
+  // Home Assistant Ingress Route Bridge (Notification Deep-Links)
+  // ========================================================================
+
+  const DEEP_LINK_PATH_RE = /\/chat\/([A-Za-z0-9_-]{1,128})(?:\/|$)/;
+  const SAFE_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+  const SAFE_ROUTE_PREFIX_RE = /^\/[A-Za-z0-9_/-]+$/;
+
+  function extractDeepLinkSessionId(pathOrSearch) {
+    const raw = String(pathOrSearch || "");
+    const m = raw.match(DEEP_LINK_PATH_RE);
+    if (m && SAFE_SESSION_ID_RE.test(m[1])) return m[1];
+    try {
+      const params = new URLSearchParams(raw.startsWith("?") ? raw : "");
+      const q = (params.get("session") || "").trim();
+      if (q && SAFE_SESSION_ID_RE.test(q)) return q;
+    } catch {
+      // ignore malformed query string
+    }
+    return "";
+  }
+
+  function clearDeepLinkRoute() {
+    if (
+      window.parent &&
+      window.parent !== window &&
+      state.haRoutePrefix &&
+      SAFE_ROUTE_PREFIX_RE.test(state.haRoutePrefix) &&
+      !state.haRoutePrefix.startsWith("//")
+    ) {
+      try {
+        window.parent.postMessage(
+          {
+            type: "home-assistant/navigate",
+            path: state.haRoutePrefix,
+            options: { replace: true },
+          },
+          window.location.origin
+        );
+      } catch {
+        // ignore if parent window is unavailable
+      }
+    }
+  }
+
+  function applyPendingDeepLink() {
+    const targetSid = state.pendingDeepLinkSessionId;
+    if (!targetSid || !state.wsConnected || !state.acpConnected || !state.hasSynced || state.authRequired) {
+      return;
+    }
+    state.pendingDeepLinkSessionId = null;
+    closeDrawer();
+    showChatView();
+    if (state.sessionId === targetSid) {
+      clearDeepLinkRoute();
+      scrollToBottom(true);
+      return;
+    }
+    const existing = state.sessions.find((s) => s.sessionId === targetSid);
+    const title = (existing && existing.title) || "Conversation";
+    if (sendWS({ type: "load_session", sessionId: targetSid, title })) {
+      setSessionLoading(targetSid, title);
+      clearDeepLinkRoute();
+    }
+  }
+
+  function queueDeepLinkSession(sid, routePrefix, key) {
+    const cleanSid = String(sid || "").trim();
+    if (!cleanSid || !SAFE_SESSION_ID_RE.test(cleanSid)) return;
+    const prefix = String(routePrefix || "").trim().replace(/\/+$/, "");
+    if (prefix && SAFE_ROUTE_PREFIX_RE.test(prefix) && !prefix.startsWith("//")) {
+      state.haRoutePrefix = prefix;
+    }
+    const dedupe = String(key || cleanSid);
+    if (dedupe === state.lastDeepLinkKey) return;
+    state.lastDeepLinkKey = dedupe;
+    state.pendingDeepLinkSessionId = cleanSid;
+    applyPendingDeepLink();
+  }
+
+  function initHaIngressBridge() {
+    const ownSid =
+      extractDeepLinkSessionId(window.location.pathname) ||
+      extractDeepLinkSessionId(window.location.search);
+    if (ownSid) {
+      queueDeepLinkSession(ownSid, "", window.location.pathname + window.location.search);
+    }
+    if (!window.parent || window.parent === window) return;
+
+    // Fallback for HA versions without postMessage properties: read same-origin top path
+    try {
+      const topPath = String(window.top.location.pathname || "");
+      const m = topPath.match(/^(\/(?:app\/)?[A-Za-z0-9_-]+)\/chat\/([A-Za-z0-9_-]{1,128})(?:\/|$)/);
+      if (m) {
+        queueDeepLinkSession(m[2], m[1], topPath);
+      }
+    } catch {
+      // cross-origin parent; rely on postMessage below
+    }
+
+    window.addEventListener("message", (event) => {
+      if (event.source !== window.parent || event.origin !== window.location.origin) return;
+      const data = event.data;
+      if (!data || data.type !== "home-assistant/properties" || !data.route) return;
+      const prefix = String(data.route.prefix || "");
+      const path = String(data.route.path || "");
+      const sid = extractDeepLinkSessionId(path);
+      if (sid) {
+        queueDeepLinkSession(sid, prefix, prefix + path);
+      } else if (!path || path === "/") {
+        state.lastDeepLinkKey = "";
+      }
+    });
+
+    try {
+      window.parent.postMessage(
+        { type: "home-assistant/subscribe-properties" },
+        window.location.origin
+      );
+    } catch {
+      // ignore if parent rejects postMessage
+    }
+  }
+
+  // ========================================================================
   // Server Event Handling
   // ========================================================================
 
@@ -944,8 +1072,10 @@
       hideBanner();
     }
 
+    state.hasSynced = true;
     if (state.settings.page) renderSettings();
     scrollToBottom(true);
+    applyPendingDeepLink();
   }
 
   function setAgentVersion(version) {
@@ -3024,6 +3154,7 @@
 
   initSafeArea();
   initTheme();
+  initHaIngressBridge();
   voice.syncButtonVisibility();
   connectWS();
 })();

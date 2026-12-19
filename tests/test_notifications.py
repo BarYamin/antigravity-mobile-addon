@@ -20,7 +20,13 @@ if str(APP_DIR) not in sys.path:
 
 import server  # noqa: E402
 from acp_client import ACPClient  # noqa: E402
-from notifier import HANotifier, normalize_notify_service, parse_notify_services  # noqa: E402
+from notifier import (  # noqa: E402
+    HANotifier,
+    build_notification_url,
+    build_notify_payload,
+    normalize_notify_service,
+    parse_notify_services,
+)
 from settings_manager import SettingsError, SettingsManager  # noqa: E402
 
 FAKE_ACP = r"""
@@ -516,6 +522,194 @@ class VisibilityWiringTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(await wait_until(lambda: acp._view_checker(sid)))
 
         await ws.close()
+
+
+class NotificationDeepLinkTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.options = Path(self.tmp.name) / "options.json"
+
+    def test_build_notification_url_and_payload_rules(self) -> None:
+        self.assertEqual(
+            build_notification_url("/21fdd9cd_antigravity_mobile", "sess-42"),
+            "/21fdd9cd_antigravity_mobile/chat/sess-42",
+        )
+        self.assertEqual(
+            build_notification_url("/21fdd9cd_antigravity_mobile/", None),
+            "/21fdd9cd_antigravity_mobile",
+        )
+        # Legacy ingress fallback does not append /chat/<id>
+        self.assertEqual(
+            build_notification_url("/hassio/ingress/21fdd9cd_antigravity_mobile", "sess-42"),
+            "/hassio/ingress/21fdd9cd_antigravity_mobile",
+        )
+        # Unsafe URLs and traversal session IDs are rejected
+        self.assertEqual(build_notification_url("https://evil.example/x", "sess-1"), "")
+        self.assertEqual(build_notification_url("//evil.example/x", "sess-1"), "")
+        self.assertEqual(
+            build_notification_url("/21fdd9cd_antigravity_mobile", "../bad/id"),
+            "/21fdd9cd_antigravity_mobile",
+        )
+
+        # Mobile app receives Android clickAction, iOS url, and per-chat tag
+        mobile_payload = build_notify_payload(
+            "mobile_app_pixel",
+            "Antigravity",
+            "Finished: Lights",
+            panel_url="/21fdd9cd_antigravity_mobile",
+            session_id="sess-42",
+        )
+        self.assertEqual(
+            mobile_payload,
+            {
+                "title": "Antigravity",
+                "message": "Finished: Lights",
+                "data": {
+                    "clickAction": "/21fdd9cd_antigravity_mobile/chat/sess-42",
+                    "url": "/21fdd9cd_antigravity_mobile/chat/sess-42",
+                    "tag": "antigravity-sess-42",
+                },
+            },
+        )
+
+        # Non-mobile services stay strictly {title, message} (no unknown data keys)
+        non_mobile = build_notify_payload(
+            "persistent_notification",
+            "Antigravity",
+            "Finished: Lights",
+            panel_url="/21fdd9cd_antigravity_mobile",
+            session_id="sess-42",
+        )
+        self.assertEqual(non_mobile, {"title": "Antigravity", "message": "Finished: Lights"})
+
+    async def test_notifier_resolves_panel_url_from_supervisor_and_sends_deep_links(self) -> None:
+        self.options.write_text(
+            json.dumps({"notify_services": ["notify.mobile_app_pixel", "notify.persistent_notification"]}),
+            encoding="utf-8",
+        )
+        poster = FakePoster()
+        get_calls: list[str] = []
+
+        async def fake_get(path: str):
+            get_calls.append(path)
+            return 200, {"data": {"slug": "21fdd9cd_antigravity_mobile", "ingress_panel": True}}
+
+        notifier = HANotifier(
+            options_path=self.options,
+            supervisor_token="tok",
+            http_post=poster,
+            http_get=fake_get,
+        )
+        self.assertTrue(await notifier.notify("Antigravity", "Finished: Kitchen", session_id="sess-99"))
+        self.assertEqual(get_calls, ["/addons/self/info"])
+        self.assertEqual(
+            poster.calls[0],
+            (
+                "/core/api/services/notify/mobile_app_pixel",
+                {
+                    "title": "Antigravity",
+                    "message": "Finished: Kitchen",
+                    "data": {
+                        "clickAction": "/21fdd9cd_antigravity_mobile/chat/sess-99",
+                        "url": "/21fdd9cd_antigravity_mobile/chat/sess-99",
+                        "tag": "antigravity-sess-99",
+                    },
+                },
+            ),
+        )
+        # Non-mobile target receives clean payload without data
+        self.assertEqual(
+            poster.calls[1],
+            (
+                "/core/api/services/notify/persistent_notification",
+                {"title": "Antigravity", "message": "Finished: Kitchen"},
+            ),
+        )
+
+        # Send test reuses cached panel URL and opens the Antigravity tab directly (no /chat/ suffix)
+        poster.calls.clear()
+        res = await notifier.send_test()
+        self.assertTrue(res["ok"])
+        self.assertEqual(get_calls, ["/addons/self/info"])
+        self.assertEqual(
+            poster.calls[0][1]["data"],
+            {
+                "clickAction": "/21fdd9cd_antigravity_mobile",
+                "url": "/21fdd9cd_antigravity_mobile",
+            },
+        )
+
+        # When Show in sidebar (ingress_panel) is false, fall back to /hassio/ingress/<slug>
+        async def fake_get_no_panel(_path: str):
+            return 200, {"data": {"slug": "abcd1234_antigravity_mobile", "ingress_panel": False}}
+
+        no_panel = HANotifier(
+            options_path=self.options,
+            supervisor_token="tok",
+            http_post=poster,
+            http_get=fake_get_no_panel,
+        )
+        self.assertEqual(await no_panel.resolve_panel_url(), "/hassio/ingress/abcd1234_antigravity_mobile")
+
+    async def test_acp_client_passes_session_id_into_deep_link_notification(self) -> None:
+        self.options.write_text(
+            json.dumps({"notify_services": ["notify.mobile_app_pixel"], "notify_only_when_away": False}),
+            encoding="utf-8",
+        )
+        poster = FakePoster()
+        notifier = HANotifier(
+            options_path=self.options,
+            supervisor_token="tok",
+            http_post=poster,
+            panel_url="/21fdd9cd_antigravity_mobile",
+        )
+        client = ACPClient(
+            cwd=self.tmp.name,
+            command=[sys.executable, "-u", "-c", FAKE_ACP],
+            clean_command=[sys.executable, "-u", "-c", "pass"],
+            meta_path=Path(self.tmp.name) / "meta.json",
+            env=dict(os.environ),
+            notifier=notifier,
+        )
+        await client.start()
+        self.addAsyncCleanup(client.stop)
+        await client.new_session()
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def on_event(ev: dict) -> None:
+            await queue.put(ev)
+
+        client.subscribe(on_event)
+        await client.send_prompt("hello")
+        while (await asyncio.wait_for(queue.get(), 4.0)).get("type") != "turn_end":
+            pass
+        for _ in range(50):
+            tasks = list(client._notify_tasks)
+            if tasks:
+                await asyncio.gather(*tasks, return_exceptions=True)
+            await asyncio.sleep(0.01)
+            if not client._notify_tasks:
+                break
+
+        self.assertEqual(len(poster.calls), 1)
+        self.assertEqual(
+            poster.calls[0][1]["data"],
+            {
+                "clickAction": "/21fdd9cd_antigravity_mobile/chat/sess-1",
+                "url": "/21fdd9cd_antigravity_mobile/chat/sess-1",
+                "tag": "antigravity-sess-1",
+            },
+        )
+
+    def test_frontend_app_js_subscribes_to_ha_route_bridge_safely(self) -> None:
+        js = (APP_DIR / "static" / "app.js").read_text(encoding="utf-8")
+        self.assertIn("home-assistant/subscribe-properties", js)
+        self.assertIn("home-assistant/properties", js)
+        self.assertIn("home-assistant/navigate", js)
+        self.assertIn("event.source !== window.parent || event.origin !== window.location.origin", js)
+        self.assertIn("initHaIngressBridge();", js)
+        self.assertIn("applyPendingDeepLink();", js)
 
 
 if __name__ == "__main__":

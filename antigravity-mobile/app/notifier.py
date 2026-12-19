@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import time
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -15,7 +16,9 @@ logger = logging.getLogger("antigravity.notifier")
 DEFAULT_TITLE = "Antigravity"
 TEST_MESSAGE = "Test notification from Antigravity Mobile."
 _SERVICE_RE = re.compile(r"^(?:notify\.)?([a-z0-9_]{1,128})$")
+_SAFE_SEGMENT_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _MOBILE_NOTIFICATION_NAME_RE = re.compile(r"(?i)^send (?:a )?notification to\s+")
+_PANEL_URL_CACHE_TTL_SEC = 300.0
 EVENT_OPTION_KEYS = {
     "finish": "notify_on_finish",
     "failure": "notify_on_failure",
@@ -23,6 +26,47 @@ EVENT_OPTION_KEYS = {
 }
 
 HttpPoster = Callable[[str, dict[str, Any]], Awaitable[tuple[int, Any]]]
+HttpGetter = Callable[[str], Awaitable[tuple[int, Any]]]
+
+
+def build_notification_url(panel_url: str, session_id: str | None = None) -> str:
+    """Build a safe relative Home Assistant URL for opening the add-on (and optional chat)."""
+    base = str(panel_url or "").strip().rstrip("/")
+    if not base or not base.startswith("/") or base.startswith("//") or any(ch in base for ch in (" ", "\r", "\n", "\t")):
+        return ""
+    sid = str(session_id or "").strip()
+    if sid and _SAFE_SEGMENT_RE.match(sid) and not base.startswith("/hassio/ingress/"):
+        return f"{base}/chat/{sid}"
+    return base
+
+
+def build_notify_payload(
+    slug: str,
+    title: str,
+    message: str,
+    *,
+    panel_url: str = "",
+    session_id: str | None = None,
+) -> dict[str, Any]:
+    """Build the Home Assistant `notify.<slug>` request payload.
+
+    Companion App deep-link metadata (`clickAction` for Android, `url` for iOS, and
+    per-chat `tag`) is attached only for `mobile_app_*` services so strict third-party
+    notify integrations never reject unknown `data` keys.
+    """
+    payload: dict[str, Any] = {"title": str(title)[:100], "message": str(message)[:500]}
+    if slug.startswith("mobile_app_"):
+        target_url = build_notification_url(panel_url, session_id)
+        if target_url:
+            data: dict[str, str] = {
+                "clickAction": target_url,
+                "url": target_url,
+            }
+            sid = str(session_id or "").strip()
+            if sid and _SAFE_SEGMENT_RE.match(sid):
+                data["tag"] = f"antigravity-{sid}"
+            payload["data"] = data
+    return payload
 
 
 def normalize_notify_service(raw: Any) -> str:
@@ -112,6 +156,8 @@ class HANotifier:
         supervisor_url: str = "http://supervisor",
         supervisor_token: str | None = None,
         http_post: HttpPoster | None = None,
+        http_get: HttpGetter | None = None,
+        panel_url: str | None = None,
     ) -> None:
         self.options_path = Path(options_path)
         self.supervisor_url = supervisor_url.rstrip("/")
@@ -121,6 +167,16 @@ class HANotifier:
             else os.environ.get("SUPERVISOR_TOKEN", "").strip()
         )
         self._http_post = http_post or self._default_http_post
+        if http_get is not None:
+            self._http_get: HttpGetter | None = http_get
+        elif http_post is None:
+            self._http_get = self._default_http_get
+        else:
+            # Avoid unexpected live Supervisor lookups when a caller injects a mock http_post.
+            self._http_get = None
+        self._explicit_panel_url = panel_url
+        self._cached_panel_url: str | None = None
+        self._cached_panel_url_at: float = 0.0
 
     def _read_options(self) -> dict[str, Any]:
         try:
@@ -164,13 +220,53 @@ class HANotifier:
             return False
         return True
 
-    async def _post_to(self, slug: str, title: str, message: str) -> tuple[bool, str]:
+    async def resolve_panel_url(self) -> str:
+        """Resolve this add-on's Home Assistant panel path via Supervisor `/addons/self/info`."""
+        if self._explicit_panel_url is not None:
+            return build_notification_url(self._explicit_panel_url)
+        now = time.monotonic()
+        if self._cached_panel_url is not None and (now - self._cached_panel_url_at) < _PANEL_URL_CACHE_TTL_SEC:
+            return self._cached_panel_url
+        if self._http_get is None or not self.supervisor_token:
+            return ""
+        try:
+            status, body = await self._http_get("/addons/self/info")
+        except Exception as exc:
+            logger.debug("Could not resolve add-on panel URL: %s", exc)
+            return self._cached_panel_url or ""
+        if status != 200 or not isinstance(body, dict):
+            return self._cached_panel_url or ""
+        info = body.get("data") if isinstance(body.get("data"), dict) else body
+        addon_slug = str(info.get("slug") or "").strip()
+        if not addon_slug or not _SAFE_SEGMENT_RE.match(addon_slug):
+            return ""
+        url = f"/{addon_slug}" if info.get("ingress_panel") else f"/hassio/ingress/{addon_slug}"
+        self._cached_panel_url = url
+        self._cached_panel_url_at = now
+        return url
+
+    async def _post_to(
+        self,
+        slug: str,
+        title: str,
+        message: str,
+        *,
+        panel_url: str = "",
+        session_id: str | None = None,
+    ) -> tuple[bool, str]:
         if not self.supervisor_token:
             return False, "Home Assistant Supervisor token is unavailable"
+        payload = build_notify_payload(
+            slug,
+            title,
+            message,
+            panel_url=panel_url,
+            session_id=session_id,
+        )
         try:
             status, body = await self._http_post(
                 f"/core/api/services/notify/{slug}",
-                {"title": str(title)[:100], "message": str(message)[:500]},
+                payload,
             )
         except Exception as exc:
             logger.warning("Notification to notify.%s failed: %s", slug, exc)
@@ -181,12 +277,13 @@ class HANotifier:
             return False, f"HTTP {status}" + (f": {detail}" if detail else "")
         return True, ""
 
-    async def notify(self, title: str, message: str) -> bool:
+    async def notify(self, title: str, message: str, *, session_id: str | None = None) -> bool:
         slugs = self.service_slugs()
         if not slugs or not self.supervisor_token:
             return False
+        panel_url = await self.resolve_panel_url() if any(s.startswith("mobile_app_") for s in slugs) else ""
         results = await asyncio.gather(
-            *(self._post_to(slug, title, message) for slug in slugs),
+            *(self._post_to(slug, title, message, panel_url=panel_url, session_id=session_id) for slug in slugs),
             return_exceptions=True,
         )
         return any(isinstance(r, tuple) and r[0] for r in results)
@@ -203,7 +300,10 @@ class HANotifier:
                 "failed": [],
             }
         title = self.title()
-        results = await asyncio.gather(*(self._post_to(slug, title, TEST_MESSAGE) for slug in slugs))
+        panel_url = await self.resolve_panel_url() if any(s.startswith("mobile_app_") for s in slugs) else ""
+        results = await asyncio.gather(
+            *(self._post_to(slug, title, TEST_MESSAGE, panel_url=panel_url) for slug in slugs)
+        )
         sent: list[str] = []
         failed: list[dict[str, str]] = []
         for slug, (ok, error) in zip(slugs, results):
@@ -220,6 +320,19 @@ class HANotifier:
         else:
             message = f"Could not send notification: {failed[0]['error'] if failed else 'unknown error'}."
         return {"ok": bool(sent), "message": message, "sent": sent, "failed": failed}
+
+    async def _default_http_get(self, path: str) -> tuple[int, Any]:
+        import aiohttp
+
+        headers = {"Authorization": f"Bearer {self.supervisor_token}"}
+        timeout = aiohttp.ClientTimeout(total=5, sock_connect=2)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(f"{self.supervisor_url}{path}", headers=headers) as resp:
+                try:
+                    body = await resp.json(content_type=None)
+                except Exception:
+                    body = (await resp.text())[:200]
+                return resp.status, body
 
     async def _default_http_post(self, path: str, payload: dict[str, Any]) -> tuple[int, Any]:
         import aiohttp
