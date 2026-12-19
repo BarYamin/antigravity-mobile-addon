@@ -714,26 +714,41 @@ class NotificationDeepLinkTests(unittest.IsolatedAsyncioTestCase):
     def test_notification_snippet_strips_markdown_redacts_secrets_and_falls_back_to_tools(self) -> None:
         from acp_client import SessionState
 
-        md = (
+        # Multi-sentence Markdown reply keeps only one concise sentence (preserving filenames & versions)
+        multi = (
+            "**`1.9.1-beta.2`** updated **[automations.yaml](file:///homeassistant/automations.yaml)** cleanly! "
+            "Here is a second sentence with extra details that should not clutter the lock screen. "
+            "And a third sentence."
+        )
+        self.assertEqual(
+            ACPClient._clean_notification_snippet(multi),
+            "1.9.1-beta.2 updated automations.yaml cleanly!",
+        )
+
+        # Short exclamation/heading (<25 chars) pulls the next sentence so the CTA stays informative
+        short_head = (
             "### Done!\n"
             "- Updated **[automations.yaml](file:///homeassistant/automations.yaml)** with `porch_light`.\n"
             "```yaml\nalias: Porch\n```\n"
-            "> Reloaded cleanly using Bearer supersecrettoken12345 and AIzaSyDummyKey12345678901234567890.\n"
+            "- Also checked logs and restarted nothing.\n"
         )
-        cleaned = ACPClient._clean_notification_snippet(md, max_chars=240)
-        self.assertNotIn("###", cleaned)
-        self.assertNotIn("**", cleaned)
-        self.assertNotIn("file://", cleaned)
-        self.assertNotIn("supersecrettoken12345", cleaned)
-        self.assertNotIn("AIzaSyDummyKey", cleaned)
-        self.assertIn("Updated automations.yaml with porch_light.", cleaned)
-        self.assertIn("Bearer [redacted]", cleaned)
-        self.assertIn("[redacted]", cleaned)
+        self.assertEqual(
+            ACPClient._clean_notification_snippet(short_head),
+            "Done! Updated automations.yaml with porch_light.",
+        )
 
-        # Truncation keeps word boundary and appends ellipsis
+        # Secrets are redacted inside the kept sentence
+        secret_msg = "Reloaded cleanly using Bearer supersecrettoken12345 and AIzaSyDummyKey12345678901234567890."
+        redacted = ACPClient._clean_notification_snippet(secret_msg)
+        self.assertNotIn("supersecrettoken12345", redacted)
+        self.assertNotIn("AIzaSyDummyKey", redacted)
+        self.assertIn("Bearer [redacted]", redacted)
+        self.assertIn("[redacted]", redacted)
+
+        # Long single sentence caps cleanly at 120 chars on a word boundary
         long_text = " ".join(["automation"] * 40)
-        short = ACPClient._clean_notification_snippet(long_text, max_chars=60)
-        self.assertLessEqual(len(short), 60)
+        short = ACPClient._clean_notification_snippet(long_text)
+        self.assertLessEqual(len(short), 120)
         self.assertTrue(short.endswith("…"))
 
         # Turn summary picks only the latest turn's assistant text, or falls back to tools run
@@ -749,7 +764,12 @@ class NotificationDeepLinkTests(unittest.IsolatedAsyncioTestCase):
             ACPClient._extract_turn_summary(st),
             "Ran 2 actions: Edit automations.yaml, Reload automations",
         )
-        st.timeline.append({"type": "assistant", "text": "All set — **porch lights** updated!"})
+        st.timeline.append(
+            {
+                "type": "assistant",
+                "text": "All set — **porch lights** updated! Tap to view the full diff and logs.",
+            }
+        )
         self.assertEqual(ACPClient._extract_turn_summary(st), "All set — porch lights updated!")
 
 
