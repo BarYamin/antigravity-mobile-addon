@@ -388,8 +388,9 @@
       return input;
     }
 
-    function takeDraft(key) {
-      const v = (settingsDrafts[key] || "").trim();
+    function takeDraft(key, fallback = "") {
+      const raw = settingsDrafts[key] !== undefined ? settingsDrafts[key] : fallback;
+      const v = String(raw || "").trim();
       delete settingsDrafts[key];
       return v;
     }
@@ -1096,7 +1097,7 @@
         if (v) addonUpdate({ gemini_api_key: v });
       };
       const saveNotify = () => {
-        addonUpdate({ notify_service: takeDraft("notify-service") });
+        addonUpdate({ notify_service: takeDraft("notify-service", addon.notify_service || "") });
       };
       const ageDraft = settingsDrafts["conv-age"] || "30d";
       const scheme = agy.colorScheme || "dark";
