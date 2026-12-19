@@ -355,12 +355,12 @@ class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
         await self._flush(client)
         self.assertEqual(notifier.calls, [])
 
-        # Hidden / unwatched client -> finished notification
+        # Hidden / unwatched client -> finished notification with turn summary snippet
         client.set_view_checker(lambda sid: False)
         await client.send_prompt("hello again")
         await self._recv(queue, lambda e: e.get("type") == "turn_end")
         await self._flush(client)
-        self.assertEqual(notifier.calls, [("Antigravity", "Finished: New Chat")])
+        self.assertEqual(notifier.calls, [("Antigravity", "Finished: New Chat\nDone")])
 
         # Viewing again -> no new notification
         client.set_view_checker(lambda sid: True)
@@ -369,12 +369,12 @@ class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
         await self._flush(client)
         self.assertEqual(len(notifier.calls), 1)
 
-        # Failure path also notifies when unwatched
+        # Failure path also notifies with sanitized error detail when unwatched
         client.set_view_checker(lambda sid: False)
         await client.send_prompt("FAIL")
         await self._recv(queue, lambda e: e.get("type") == "turn_error")
         await self._flush(client)
-        self.assertEqual(notifier.calls[-1], ("Antigravity", "Failed: New Chat"))
+        self.assertEqual(notifier.calls[-1], ("Antigravity", "Failed: New Chat\nboom"))
 
     async def test_notifies_permission_request_and_ask_question(self) -> None:
         notifier = FakeNotifier()
@@ -390,20 +390,20 @@ class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
         await client.send_prompt("ASK_PERM")
         perm_ev = await self._recv(queue, lambda e: e.get("type") == "permission_request")
         await self._flush(client)
-        self.assertEqual(notifier.calls, [("Antigravity", "Needs approval: New Chat")])
+        self.assertEqual(notifier.calls, [("Antigravity", "Needs approval: New Chat\nRun tool")])
 
         await client.respond_permission(perm_ev["permission"]["requestId"], "allow_once")
         await self._recv(queue, lambda e: e.get("type") == "turn_end")
         await self._flush(client)
-        self.assertIn(("Antigravity", "Finished: New Chat"), notifier.calls)
+        self.assertIn(("Antigravity", "Finished: New Chat\nPermitted"), notifier.calls)
 
         notifier.calls.clear()
         await client.send_prompt("ASK_Q")
         await self._recv(queue, lambda e: e.get("type") == "turn_end")
         await self._flush(client)
         messages = [m for _, m in notifier.calls]
-        self.assertIn("Needs your answer: New Chat", messages)
-        self.assertNotIn("Finished: New Chat", messages)
+        self.assertIn("Needs your answer: New Chat\nWhich?", messages)
+        self.assertFalse(any(m.startswith("Finished:") for m in messages))
 
     async def test_custom_event_toggles_title_and_always_notify(self) -> None:
         tmp = tempfile.TemporaryDirectory()
@@ -451,7 +451,7 @@ class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             poster.calls[0][1],
-            {"title": "Home Bot", "message": "Needs approval: New Chat"},
+            {"title": "Home Bot", "message": "Needs approval: New Chat\nRun tool"},
         )
 
         poster.calls.clear()
@@ -465,7 +465,7 @@ class AcpNotificationTests(unittest.IsolatedAsyncioTestCase):
         await self._flush(client)
         self.assertEqual(
             poster.calls[0][1],
-            {"title": "Home Bot", "message": "Failed: New Chat"},
+            {"title": "Home Bot", "message": "Failed: New Chat\nboom"},
         )
 
 
@@ -710,6 +710,67 @@ class NotificationDeepLinkTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("event.source !== window.parent || event.origin !== window.location.origin", js)
         self.assertIn("initHaIngressBridge();", js)
         self.assertIn("applyPendingDeepLink();", js)
+
+    def test_notification_snippet_strips_markdown_redacts_secrets_and_falls_back_to_tools(self) -> None:
+        from acp_client import SessionState
+
+        # Multi-sentence Markdown reply keeps only one concise sentence (preserving filenames & versions)
+        multi = (
+            "**`1.9.1-beta.2`** updated **[automations.yaml](file:///homeassistant/automations.yaml)** cleanly! "
+            "Here is a second sentence with extra details that should not clutter the lock screen. "
+            "And a third sentence."
+        )
+        self.assertEqual(
+            ACPClient._clean_notification_snippet(multi),
+            "1.9.1-beta.2 updated automations.yaml cleanly!",
+        )
+
+        # Short exclamation/heading (<25 chars) pulls the next sentence so the CTA stays informative
+        short_head = (
+            "### Done!\n"
+            "- Updated **[automations.yaml](file:///homeassistant/automations.yaml)** with `porch_light`.\n"
+            "```yaml\nalias: Porch\n```\n"
+            "- Also checked logs and restarted nothing.\n"
+        )
+        self.assertEqual(
+            ACPClient._clean_notification_snippet(short_head),
+            "Done! Updated automations.yaml with porch_light.",
+        )
+
+        # Secrets are redacted inside the kept sentence
+        secret_msg = "Reloaded cleanly using Bearer supersecrettoken12345 and AIzaSyDummyKey12345678901234567890."
+        redacted = ACPClient._clean_notification_snippet(secret_msg)
+        self.assertNotIn("supersecrettoken12345", redacted)
+        self.assertNotIn("AIzaSyDummyKey", redacted)
+        self.assertIn("Bearer [redacted]", redacted)
+        self.assertIn("[redacted]", redacted)
+
+        # Long single sentence caps cleanly at 120 chars on a word boundary
+        long_text = " ".join(["automation"] * 40)
+        short = ACPClient._clean_notification_snippet(long_text)
+        self.assertLessEqual(len(short), 120)
+        self.assertTrue(short.endswith("…"))
+
+        # Turn summary picks only the latest turn's assistant text, or falls back to tools run
+        st = SessionState(session_id="s1")
+        st.timeline = [
+            {"type": "user", "text": "old question"},
+            {"type": "assistant", "text": "old reply"},
+            {"type": "user", "text": "do work"},
+            {"type": "tool_call", "name": "edit_file", "title": "Edit automations.yaml"},
+            {"type": "tool_call", "name": "run_command", "title": "Reload automations"},
+        ]
+        self.assertEqual(
+            ACPClient._extract_turn_summary(st),
+            "Ran 2 actions: Edit automations.yaml, Reload automations",
+        )
+        st.timeline.append(
+            {
+                "type": "assistant",
+                "text": "All set — **porch lights** updated! Tap to view the full diff and logs.",
+            }
+        )
+        self.assertEqual(ACPClient._extract_turn_summary(st), "All set — porch lights updated!")
 
 
 if __name__ == "__main__":
