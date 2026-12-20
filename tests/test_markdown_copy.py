@@ -78,6 +78,16 @@ const md = window.AgMarkdown;
   await clickHandler();
   out.button = { label: btn.textContent, execCalls: execCalls.slice(), appended, removed };
 
+  // 6. Unreachable container file:// links render as neutral chips; artifacts remain clickable buttons
+  out.rendered = {
+    nonArtifact: md.renderInline('[README.md](file:///share/antigravity-mobile-addon/README.md)'),
+    configFile: md.renderInline('[automations.yaml](file:///homeassistant/automations.yaml#L1-L10)'),
+    artifact: md.renderInline('[report.md](file:///root/.gemini/antigravity-cli/brain/sess-1/report.md)'),
+    scratch: md.renderInline('[out.csv](file:///root/.gemini/antigravity-cli/brain/sess-1/scratch/out.csv)'),
+    metadata: md.renderInline('[meta](file:///root/.gemini/antigravity-cli/brain/sess-1/report.md.metadata.json)'),
+    webLink: md.renderInline('[GitHub](https://github.com/BarYamin/antigravity-mobile-addon)'),
+  };
+
   console.log(JSON.stringify(out));
 })().catch((err) => { console.error(err); process.exit(1); });
 """
@@ -105,6 +115,31 @@ class MarkdownCopyTests(unittest.TestCase):
         self.assertEqual(out["button"]["execCalls"], ["copy"])
         self.assertEqual(out["button"]["appended"], 1)
         self.assertEqual(out["button"]["removed"], 1)
+
+        rendered = out["rendered"]
+        self.assertIn('class="md-file-chip"', rendered["nonArtifact"])
+        self.assertNotIn("<button", rendered["nonArtifact"])
+        self.assertIn(">README.md</span>", rendered["nonArtifact"])
+
+        self.assertIn('class="md-file-chip"', rendered["configFile"])
+        self.assertNotIn("<button", rendered["configFile"])
+
+        self.assertIn('class="md-file-link"', rendered["artifact"])
+        self.assertIn("<button", rendered["artifact"])
+
+        self.assertIn('class="md-file-link"', rendered["scratch"])
+        self.assertIn("<button", rendered["scratch"])
+
+        # .metadata.json is never an openable artifact
+        self.assertIn('class="md-file-chip"', rendered["metadata"])
+        self.assertNotIn("<button", rendered["metadata"])
+
+        self.assertIn('<a href="https://github.com/BarYamin/antigravity-mobile-addon"', rendered["webLink"])
+
+    def test_file_chip_styles_present(self) -> None:
+        css = (ROOT / "antigravity-mobile" / "app" / "static" / "style.css").read_text(encoding="utf-8")
+        self.assertIn(".md-file-chip {", css)
+        self.assertIn(".md-file-chip::before {", css)
 
 
 if __name__ == "__main__":

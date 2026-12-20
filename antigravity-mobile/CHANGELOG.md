@@ -2,6 +2,14 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.9.2
+- **Neutral Inline File Chips for Non-Artifact Paths**:
+  - Unreachable container `file://` references (such as `/homeassistant/automations.yaml` or `/share/.../README.md`) now render as subtle, non-clickable inline file chips (`📄 filename` styled like inline code) instead of blue link buttons, while downloadable conversation artifacts and `scratch/` files (`brain/<session_id>/...`) remain clickable links that open the artifact viewer
+  - Updated the bundled harness `GEMINI.md` to prefer inline code for regular workspace/config file references and reserve `file://` links for conversation artifacts
+- **Assistant Footer Alignment & Historical Timestamp Backfill Fixes**:
+  - Fixed `.msg-assistant-footer` (`justify-content: flex-start`) so **Copy** and **⑂ Fork** always stay grouped on the left even if a message has no timestamp (while `.msg-time` still aligns flush right via `margin-left: auto`)
+  - Updated `backfill_timeline_timestamps()` in `artifacts.py` to re-sync forward across large gaps (>80 skipped entries, such as compacted or long multi-step conversations) and stream-read the tail 16 MB if `transcript.jsonl` exceeds `MAX_TRANSCRIPT_BYTES`
+
 ## 1.9.1
 - **Concise One-Sentence Notification Previews**:
   - Adds a concise, Markdown-stripped 1-sentence preview (≤120 chars, preserving filenames like `automations.yaml` and versions like `1.9.1`, and merging tiny <25-char lead-ins like *"Done!"* with the next sentence) to Home Assistant push notification bodies so notifications act as a clean lock-screen call-to-action
