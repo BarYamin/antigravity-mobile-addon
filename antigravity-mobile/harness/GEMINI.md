@@ -19,6 +19,7 @@ To keep responses lightning fast, accurate, and low-cost:
 - **Use Cached Entity Lookups**: Lookups are automatically cached at `/tmp/ha_entity_cache.tsv` (columns: `entity_id\tstate\tfriendly_name`). Run `awk` or `grep` against this cache before doing network queries.
 - **Never Dump Full State Tables or Unfiltered Logs**: Always pass `--compact` to `ha-api states` and `--tail 30 --level error` to `ha-api logs`.
 - **Concise Pre-Approval Summaries**: Before requesting user confirmation to modify `automations.yaml`, `scripts.yaml`, `scenes.yaml`, `configuration.yaml`, or Lovelace dashboards, print a brief, scannable summary (3–6 short bullets: target file, automation/entity name, and exact trigger, condition, and action changes) right above the approval prompt so the user can review the full change at a glance — especially on mobile screens.
+- **File References in Chat**: Format workspace, add-on, and config file references as inline code (e.g., `` `README.md` ``, `` `automations.yaml` ``) instead of `file://` links, since local container paths are not reachable in the browser. Reserve `file://` links strictly for downloadable conversation artifacts and `scratch/` files under `brain/<conversation-id>/`.
 
 ---
 
