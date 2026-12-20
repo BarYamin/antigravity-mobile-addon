@@ -280,12 +280,16 @@ def load_transcript_timestamps(
     entries: list[tuple[str, str, str]] = []
     bytes_read = 0
     try:
-        with resolved_transcript.open("r", encoding="utf-8", errors="replace") as f:
-            for line in f:
-                bytes_read += len(line.encode("utf-8", errors="ignore"))
+        file_size = resolved_transcript.stat().st_size
+        with resolved_transcript.open("rb") as f:
+            if file_size > MAX_TRANSCRIPT_BYTES:
+                f.seek(file_size - MAX_TRANSCRIPT_BYTES)
+                f.readline()  # discard partial leading line
+            for raw_line in f:
+                bytes_read += len(raw_line)
                 if bytes_read > MAX_TRANSCRIPT_BYTES:
                     break
-                line = line.strip()
+                line = raw_line.decode("utf-8", errors="replace").strip()
                 if not line:
                     continue
                 try:
@@ -333,7 +337,7 @@ def backfill_timeline_timestamps(
             continue
         item_key = _norm_msg_prefix(str(item.get("text") or ""))
         cmp_len = min(len(item_key), 32)
-        window_end = min(n_entries, cursor + 40)
+        window_end = min(n_entries, cursor + 80)
 
         found_idx: int | None = None
         if cmp_len > 0:
@@ -345,6 +349,17 @@ def backfill_timeline_timestamps(
                 if e_cmp > 0 and item_key[:e_cmp] == e_key[:e_cmp]:
                     found_idx = j
                     break
+            # Re-sync across large gaps (e.g. post-compaction history or >80-step turns)
+            # when the message prefix is distinctive enough to avoid false matches.
+            if found_idx is None and cmp_len >= 12 and window_end < n_entries:
+                for j in range(window_end, n_entries):
+                    e_role, _, e_key = entries[j]
+                    if e_role != role:
+                        continue
+                    e_cmp = min(len(e_key), cmp_len)
+                    if e_cmp >= 12 and item_key[:e_cmp] == e_key[:e_cmp]:
+                        found_idx = j
+                        break
         else:
             # Image-only user message with no text: only match immediate same-role entry
             for j in range(cursor, min(n_entries, cursor + 3)):

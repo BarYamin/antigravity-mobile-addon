@@ -964,7 +964,7 @@ body {
 .msg-assistant-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   margin-top: 6px;
 }
@@ -1012,7 +1012,7 @@ body {
 .msg-assistant-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   margin-top: 6px;
 }
