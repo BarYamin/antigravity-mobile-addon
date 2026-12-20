@@ -40,6 +40,12 @@ class ReplyCopyButtonTests(unittest.TestCase):
         self.assertIn(".msg-copy-btn:hover,", css)
         self.assertIn(".msg-assistant-footer .msg-time {", css)
         self.assertNotIn(".msg-user .msg-assistant-footer", css)
+        # Keep Copy and Fork grouped on the left even when a bubble has no timestamp
+        footer_blocks = re.findall(r"\.msg-assistant-footer\s*\{([^}]*)\}", css)
+        self.assertTrue(footer_blocks)
+        for blk in footer_blocks:
+            self.assertIn("justify-content: flex-start;", blk)
+            self.assertNotIn("justify-content: space-between;", blk)
 
 
 if __name__ == "__main__":

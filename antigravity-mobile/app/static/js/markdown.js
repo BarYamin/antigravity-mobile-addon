@@ -22,6 +22,15 @@
       .map((c) => c.trim());
   }
 
+  const ARTIFACT_PATH_RE =
+    /\/brain\/([A-Za-z0-9][A-Za-z0-9_-]{1,127})\/((?:scratch\/)?[A-Za-z0-9][A-Za-z0-9._-]{0,199})(?:#.*)?$/;
+
+  function matchArtifactPath(filePath) {
+    const m = String(filePath || "").match(ARTIFACT_PATH_RE);
+    if (!m || m[2].endsWith(".metadata.json") || m[2].includes("..")) return null;
+    return { sessionId: m[1], name: m[2] };
+  }
+
   function renderInline(raw) {
     let s = escapeHtml(raw);
 
@@ -39,9 +48,13 @@
       const idx = links.length;
       if (url.startsWith("file://")) {
         const cleanPath = url.replace(/^file:\/\//, "");
-        links.push(
-          `<button type="button" class="md-file-link" data-file-path="${cleanPath}" title="${cleanPath}">${label}</button>`
-        );
+        if (matchArtifactPath(cleanPath)) {
+          links.push(
+            `<button type="button" class="md-file-link" data-file-path="${cleanPath}" title="${cleanPath}">${label}</button>`
+          );
+        } else {
+          links.push(`<span class="md-file-chip" title="${cleanPath}">${label}</span>`);
+        }
       } else {
         links.push(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`);
       }
@@ -236,16 +249,9 @@
     root.querySelectorAll(".md-file-link").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const filePath = btn.getAttribute("data-file-path") || btn.textContent || "";
-        const artMatch = filePath.match(
-          /\/brain\/([A-Za-z0-9][A-Za-z0-9_-]{1,127})\/((?:scratch\/)?[A-Za-z0-9][A-Za-z0-9._-]{0,199})(?:#.*)?$/
-        );
-        if (
-          typeof onOpenArtifact === "function" &&
-          artMatch &&
-          !artMatch[2].endsWith(".metadata.json") &&
-          !artMatch[2].includes("..")
-        ) {
-          onOpenArtifact(artMatch[2], artMatch[1]);
+        const art = matchArtifactPath(filePath);
+        if (typeof onOpenArtifact === "function" && art) {
+          onOpenArtifact(art.name, art.sessionId);
           return;
         }
         const ok = await copyText(filePath);

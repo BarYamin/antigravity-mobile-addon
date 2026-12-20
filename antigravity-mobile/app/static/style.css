@@ -964,7 +964,7 @@ body {
 .msg-assistant-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   margin-top: 6px;
 }
@@ -1012,7 +1012,7 @@ body {
 .msg-assistant-footer {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 8px;
   margin-top: 6px;
 }
@@ -1157,6 +1157,29 @@ body {
 .md-file-link:active {
   background: rgba(56, 189, 248, 0.24);
   border-color: var(--accent);
+}
+
+.md-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 0.88em;
+  font-weight: inherit;
+  color: var(--text);
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 1px 6px;
+  margin: 0 1px;
+  vertical-align: baseline;
+  line-height: 1.35;
+}
+
+.md-file-chip::before {
+  content: "📄";
+  font-size: 0.85em;
+  opacity: 0.8;
 }
 
 .msg-assistant code {

@@ -1441,6 +1441,69 @@ for raw in sys.stdin:
             self.assertNotIn("timestamp", timeline[2])
             self.assertEqual(timeline[3].get("timestamp"), "2026-12-12T07:26:12Z")
 
+    def test_backfill_timestamps_resyncs_across_large_compaction_gap_and_tail_reads(self) -> None:
+        import tempfile
+        import artifacts as artifacts_mod
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {"HOME": tmp}
+            sid = "sess-compacted-1"
+            logs_dir = Path(tmp) / ".gemini" / "antigravity-cli" / "brain" / sid / ".system_generated" / "logs"
+            logs_dir.mkdir(parents=True)
+            lines = []
+            # 120 older transcript entries before compaction
+            for i in range(120):
+                lines.append(
+                    json.dumps(
+                        {
+                            "type": "USER_INPUT" if i % 2 == 0 else "PLANNER_RESPONSE",
+                            "created_at": f"2026-12-19T01:{i // 60:02d}:{i % 60:02d}Z",
+                            "content": f"<USER_REQUEST>\nOlder message number {i}\n</USER_REQUEST>"
+                            if i % 2 == 0
+                            else f"Older assistant response number {i}",
+                        }
+                    )
+                )
+            lines.append(
+                json.dumps(
+                    {
+                        "type": "USER_INPUT",
+                        "created_at": "2026-12-20T06:18:22Z",
+                        "content": "<USER_REQUEST>\nhow do unreachable files look now?\n</USER_REQUEST>",
+                    }
+                )
+            )
+            lines.append(
+                json.dumps(
+                    {
+                        "type": "PLANNER_RESPONSE",
+                        "created_at": "2026-12-20T06:18:24Z",
+                        "content": "Here's a live side-by-side comparison right in this message.",
+                    }
+                )
+            )
+            (logs_dir / "transcript.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            timeline = [
+                {"type": "user", "text": "how do unreachable files look now?"},
+                {"type": "assistant", "text": "Here's a live side-by-side comparison right in this message."},
+            ]
+            matched = artifacts_mod.backfill_timeline_timestamps(sid, timeline, env=env)
+            self.assertEqual(matched, 2)
+            self.assertEqual(timeline[0].get("timestamp"), "2026-12-20T06:18:22Z")
+            self.assertEqual(timeline[1].get("timestamp"), "2026-12-20T06:18:24Z")
+
+            # Also verify oversized transcript tail-read retains the newest entries
+            timeline2 = [
+                {"type": "user", "text": "how do unreachable files look now?"},
+                {"type": "assistant", "text": "Here's a live side-by-side comparison right in this message."},
+            ]
+            with mock.patch.object(artifacts_mod, "MAX_TRANSCRIPT_BYTES", 2048):
+                matched_tail = artifacts_mod.backfill_timeline_timestamps(sid, timeline2, env=env)
+            self.assertEqual(matched_tail, 2)
+            self.assertEqual(timeline2[1].get("timestamp"), "2026-12-20T06:18:24Z")
+
     def test_parse_acp_usage_markdown_standard_and_edge_cases(self) -> None:
         sample = """### Session
 - Context: 42,150 / 1,048,576 tokens (4%)
