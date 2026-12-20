@@ -2,6 +2,11 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.9.2-beta.1
+- **Neutral Inline File Chips for Non-Artifact Paths**:
+  - Unreachable container `file://` references (such as `/homeassistant/automations.yaml` or `/share/.../README.md`) now render as subtle, non-clickable inline file chips (`📄 filename` styled like inline code) instead of blue link buttons, while downloadable conversation artifacts and `scratch/` files (`brain/<session_id>/...`) remain clickable links that open the artifact viewer
+  - Updated the bundled harness `GEMINI.md` to prefer inline code for regular workspace/config file references and reserve `file://` links for conversation artifacts
+
 ## 1.9.1-beta.2
 - **One-Sentence Notification Previews**:
   - Trims notification body snippets to a single concise sentence (≤120 chars, preserving filenames like `automations.yaml` and version numbers like `1.9.1`, and merging tiny <25-char lead-ins like *"Done!"* with the next sentence) so notifications act as a clean lock-screen call-to-action
