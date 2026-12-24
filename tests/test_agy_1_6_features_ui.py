@@ -322,6 +322,7 @@ const ctrl = window.AgSettings.createSettingsController({
   themes: {
     UI_THEMES: [{ id: 'default', name: 'Default' }],
     getThemePreference: () => 'auto',
+    getUiThemeId: () => 'default',
     setThemePreference() {},
     activeUiTheme: () => ({ id: 'default', name: 'Default' }),
   },
@@ -379,8 +380,8 @@ class Agy16FeaturesUiTests(unittest.TestCase):
             ["node", "-e", script],
             capture_output=True,
             text=True,
-            check=True,
         )
+        self.assertEqual(proc.returncode, 0, f"Node test failed:\n{proc.stderr}")
         res = json.loads(proc.stdout.strip())
         self.assertEqual(
             res["groupOrder"],
@@ -417,8 +418,8 @@ class Agy16FeaturesUiTests(unittest.TestCase):
             ["node", "-e", script],
             capture_output=True,
             text=True,
-            check=True,
         )
+        self.assertEqual(proc.returncode, 0, f"Node test failed:\n{proc.stderr}")
         res = json.loads(proc.stdout.strip())
         self.assertTrue(res["hasBreakdown"])
         self.assertTrue(res["hasPreviewNote"])
