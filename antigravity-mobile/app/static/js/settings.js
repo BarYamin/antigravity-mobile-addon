@@ -17,7 +17,7 @@
   const MODE_DESCRIPTIONS = {
     default: "Asks before every file edit and command.",
     "accept-edits": "Approves workspace file edits; still asks before commands and MCP calls.",
-    auto: "Approves edits and safe commands; asks before irreversible actions.",
+    auto: "Auto-review approves edits, safe commands, and read-only MCP queries; asks before risky or irreversible actions.",
     plan: "Reads only and proposes a plan before changing anything.",
     turbo: "Skips every permission prompt (--dangerously-skip-permissions).",
   };
@@ -122,13 +122,23 @@
     const setUiTheme = onSelectUiTheme;
     const {
       VOICE_LANG_OPTIONS,
+      VOICE_MODE_OPTIONS = [
+        ["dictation", "Dictation (speech-to-text)"],
+        ["note", "Voice Note (native audio)"],
+      ],
       isVoiceInputSupported,
+      isSpeechDictationSupported = isVoiceInputSupported,
+      isVoiceNoteSupported = () => false,
       getVoiceInputEnabled,
       getVoiceLangPreference,
       getEffectiveVoiceLang,
+      getEffectiveVoiceMode = () => "dictation",
     } = voiceApi;
     const setVoiceInputEnabled = (on) => voice.setEnabled(on);
     const setVoiceLangPreference = (lang) => voice.setLang(lang);
+    const setVoiceModePreference = (mode) => {
+      if (typeof voice.setMode === "function") voice.setMode(mode);
+    };
 
     const settingsDrafts = {};
 
@@ -722,7 +732,17 @@
           linkRow("Remote control", (d.remote || {}).active ? "On" : "Off", "account"),
           linkRow("Saved conversations", conv.count ? `${conv.count} · ${conv.size}` : "", "account"),
           linkRow("Notifications", notifySummary(addon), "account", "notify_services"),
-          linkRow("Voice dictation", getVoiceInputEnabled() ? (isVoiceInputSupported() ? `On · ${getEffectiveVoiceLang()}` : "Unavailable") : "Off", "account"),
+          linkRow(
+            "Voice input",
+            getVoiceInputEnabled()
+              ? isVoiceInputSupported()
+                ? getEffectiveVoiceMode() === "note"
+                  ? "On · Voice Note"
+                  : `On · ${getEffectiveVoiceLang()}`
+                : "Unavailable"
+              : "Off",
+            "account"
+          ),
           linkRow(
             "Appearance",
             `${{ system: "System", light: "Light", dark: "Dark" }[getThemePreference()]} · ${activeUiTheme().label}`,
@@ -1269,7 +1289,45 @@
         setHeader("Saved conversations", "agy conversations"),
         setGroup(
           valueRow("Stored", conv.count ? `${conv.count} · ${conv.size}` : "None"),
-          h("div", { class: "set-row" }, labelBlock("Compact idle", null, "Shrinks old ones; originals kept as backups."), btn("Compact", () => settingsAction("conversations_compact"), { busy: isBusy("conversations_compact") })),
+          valueRow(
+            "Storage breakdown",
+            `Summary DB ${conv.summaryDbSize || "0 B"} · Artifacts ${conv.artifactsSize || "0 B"}`
+          ),
+          h(
+            "div",
+            { class: "set-row" },
+            labelBlock("Compact idle", null, "Shrinks old ones; originals kept as backups."),
+            btn("Compact", () => settingsAction("conversations_compact"), { busy: isBusy("conversations_compact") })
+          ),
+          h(
+            "div",
+            { class: "set-row" },
+            labelBlock("Keep latest", "--keep-recent", "Always protect your newest threads when cleaning."),
+            h(
+              "select",
+              {
+                class: "set-select",
+                "aria-label": "Keep latest conversations",
+                onchange: (e) => {
+                  settingsDrafts["conv-keep"] = e.target.value;
+                  state.settings.cleanPreview = null;
+                  renderSettings();
+                },
+              },
+              [
+                ["0", "None (0)"],
+                ["5", "Latest 5"],
+                ["10", "Latest 10"],
+                ["25", "Latest 25"],
+              ].map(([v, t]) =>
+                h("option", {
+                  value: v,
+                  selected: v === String(settingsDrafts["conv-keep"] ?? "5"),
+                  text: t,
+                })
+              )
+            )
+          ),
           h(
             "div",
             { class: "set-row" },
@@ -1281,13 +1339,38 @@
                 "aria-label": "Delete conversations older than",
                 onchange: (e) => {
                   settingsDrafts["conv-age"] = e.target.value;
+                  state.settings.cleanPreview = null;
+                  renderSettings();
                 },
               },
-              [["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"], ["180d", "180 days"]].map(([v, t]) => h("option", { value: v, selected: v === ageDraft, text: t }))
+              [["7d", "7 days"], ["30d", "30 days"], ["90d", "90 days"], ["180d", "180 days"]].map(([v, t]) =>
+                h("option", { value: v, selected: v === ageDraft, text: t })
+              )
             ),
-            confirmBtn("conv-clean", "Delete", () => settingsAction("conversations_clean", { olderThan: settingsDrafts["conv-age"] || "30d" }), { cls: "danger compact", busy: isBusy("conversations_clean") })
+            btn(
+              "Preview",
+              () =>
+                settingsAction("conversations_clean_preview", {
+                  olderThan: settingsDrafts["conv-age"] || "30d",
+                  keepRecent: Number(settingsDrafts["conv-keep"] ?? 5),
+                }),
+              { cls: "compact", busy: isBusy("conversations_clean_preview") }
+            ),
+            confirmBtn(
+              "conv-clean",
+              "Delete",
+              () =>
+                settingsAction("conversations_clean", {
+                  olderThan: settingsDrafts["conv-age"] || "30d",
+                  keepRecent: Number(settingsDrafts["conv-keep"] ?? 5),
+                }),
+              { cls: "danger compact", busy: isBusy("conversations_clean") }
+            )
           )
         ),
+        state.settings.cleanPreview
+          ? setNote(state.settings.cleanPreview.text, state.settings.cleanPreview.ok ? "" : "error")
+          : setNote("Cleaning removes matched chats and compacts the local summary database automatically (agy 1.6.4+)."),
 
         setHeader("Notifications", "notify_services"),
         setGroup(...notifyDeviceRows),
@@ -1353,10 +1436,10 @@
         ),
         setNote("Send test uses saved settings. If nothing arrives, check that the device has Home Assistant Companion App notifications enabled and review Home Assistant logs for the notify service error."),
 
-        setHeader("Voice dictation"),
+        setHeader("Voice input"),
         setGroup(
           toggleRow(
-            "Voice dictation button",
+            "Voice input button",
             "agy_voice_input",
             getVoiceInputEnabled(),
             (on) => {
@@ -1365,8 +1448,40 @@
             },
             {
               disabled: !isVoiceInputSupported(),
-              desc: "Show a mic button in the composer (manual pause + 4s silence auto-stop; never auto-sends).",
+              desc: "Show a mic button in the composer for Dictation or native Voice Notes (never auto-sends).",
             }
+          ),
+          h(
+            "div",
+            { class: "set-row" },
+            labelBlock(
+              "Mic button mode",
+              "agy_voice_mode",
+              getEffectiveVoiceMode() === "note"
+                ? "Records an audio clip and sends it directly to Gemini (works across mixed languages)."
+                : "Converts speech to text in the prompt box (4s silence auto-pause)."
+            ),
+            h(
+              "select",
+              {
+                class: "set-select",
+                "aria-label": "Mic button mode",
+                disabled: !isVoiceInputSupported(),
+                onchange: (e) => {
+                  setVoiceModePreference(e.target.value);
+                  renderSettings();
+                },
+              },
+              VOICE_MODE_OPTIONS.map(([val, label]) => {
+                const supported = val === "note" ? isVoiceNoteSupported() : isSpeechDictationSupported();
+                return h("option", {
+                  value: val,
+                  selected: val === getEffectiveVoiceMode(),
+                  disabled: !supported,
+                  text: supported ? label : `${label} (unavailable)`,
+                });
+              })
+            )
           ),
           h(
             "div",
@@ -1377,7 +1492,7 @@
               {
                 class: "set-select",
                 "aria-label": "Dictation language",
-                disabled: !isVoiceInputSupported(),
+                disabled: !isSpeechDictationSupported(),
                 onchange: (e) => {
                   setVoiceLangPreference(e.target.value);
                   renderSettings();
@@ -1395,8 +1510,8 @@
         ),
         setNote(
           isVoiceInputSupported()
-            ? "Uses browser SpeechRecognition (on-device on Apple devices; Google Speech on Chrome/Android). Audio is never sent to this add-on or Home Assistant. Dictated text stays in the prompt box until you press Send."
-            : "Unavailable in this browser or context — SpeechRecognition requires HTTPS (or localhost) and a supported browser. Your device keyboard's built-in mic still works."
+            ? "Dictation uses browser SpeechRecognition and never uploads audio. Voice Notes use MediaRecorder to attach a playable audio clip (up to 5 min / 10 MB) sent natively to Gemini when you tap Send. Hold or right-click the mic button to switch modes anytime."
+            : "Unavailable in this browser or context — voice input requires HTTPS (or localhost) and microphone support. Your device keyboard's built-in mic still works."
         ),
 
         setHeader("Appearance"),
