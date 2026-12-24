@@ -80,7 +80,9 @@
     micLangBadge: $("mic-lang-badge"),
     voiceLangPopover: $("voice-lang-popover"),
     voiceStatusBar: $("voice-status-bar"),
+    voiceStatusLabel: $("voice-status-label"),
     voiceStatusLang: $("voice-status-lang"),
+    btnVoiceCancel: $("btn-voice-cancel"),
     btnVoicePause: $("btn-voice-pause"),
     promptInput: $("prompt-input"),
     btnSend: $("btn-send"),
@@ -105,6 +107,7 @@
     isAdmin: true,
     allowTurbo: false,
     turboMode: false,
+    autoReviewSupported: false,
     configOptions: [],
     availableCommands: [],
     usage: {},
@@ -883,6 +886,14 @@
           state.settings.mcpChanged = true;
         }
         if (!msg.ok && msg.action === "agy") state.settings.agyChanged = false;
+        if (msg.action === "conversations_clean_preview") {
+          state.settings.cleanPreview = {
+            ok: Boolean(msg.ok),
+            text: msg.message || (msg.ok ? "Preview ready" : "Preview failed"),
+          };
+        } else if (msg.action === "conversations_clean" || msg.action === "conversations_compact") {
+          state.settings.cleanPreview = null;
+        }
         state.settings.notice = { ok: Boolean(msg.ok), text: msg.message || (msg.ok ? "Saved" : "Something went wrong") };
         if (msg.ok && msg.action === "logout") {
           state.authRequired = true;
@@ -1022,6 +1033,7 @@
     }
     state.allowTurbo = Boolean(s.allowTurbo);
     state.turboMode = Boolean(s.turboMode);
+    state.autoReviewSupported = Boolean(s.autoReviewSupported);
     state.configOptions = s.configOptions || [];
     state.availableCommands = s.availableCommands || [];
     state.usage = s.usage || {};
@@ -1244,6 +1256,19 @@
       ? c.activeMode.name
       : c.effectiveMode;
     els.pillMode.classList.toggle("turbo", c.isTurboActive);
+    els.pillMode.classList.toggle("auto", !c.isTurboActive && c.effectiveMode === "auto");
+    els.pillMode.classList.toggle("plan", !c.isTurboActive && c.effectiveMode === "plan");
+    if (c.isTurboActive) {
+      els.pillMode.title = "Mode: Turbo (skips permission prompts)";
+    } else if (c.effectiveMode === "auto") {
+      els.pillMode.title = state.autoReviewSupported
+        ? "Mode: Auto (Auto-review approves safe edits & read-only MCP tools)"
+        : "Mode: Auto";
+    } else if (c.effectiveMode === "plan") {
+      els.pillMode.title = "Mode: Plan (read-only planning)";
+    } else {
+      els.pillMode.title = `Mode: ${c.activeMode ? c.activeMode.name : c.effectiveMode}`;
+    }
     updateSettingsRowMeta();
     if (state.settings.page === "session" || state.settings.page === "index") renderSettings();
   }
@@ -1307,25 +1332,73 @@
     els.btnOpenDrawer.classList.toggle("has-bg-running", bgWaiting === 0 && bgRunning > 0);
     els.btnOpenDrawer.classList.toggle("has-bg-ready", bgWaiting === 0 && bgRunning === 0 && bgUnread > 0);
     if (bgWaiting > 0) {
+      els.btnOpenDrawer.setAttribute("data-bg-count", bgWaiting > 9 ? "9+" : String(bgWaiting));
       els.btnOpenDrawer.title = `${bgWaiting} conversation(s) waiting for input`;
-    } else if (bgRunning > 0) {
-      els.btnOpenDrawer.title = `${bgRunning} conversation(s) working in background`;
-    } else if (bgUnread > 0) {
-      els.btnOpenDrawer.title = `${bgUnread} conversation(s) have a reply ready`;
     } else {
-      els.btnOpenDrawer.title = "Open menu";
+      els.btnOpenDrawer.removeAttribute("data-bg-count");
+      if (bgRunning > 0) {
+        els.btnOpenDrawer.title = `${bgRunning} conversation(s) working in background`;
+      } else if (bgUnread > 0) {
+        els.btnOpenDrawer.title = `${bgUnread} conversation(s) have a reply ready`;
+      } else {
+        els.btnOpenDrawer.title = "Open menu";
+      }
     }
   }
 
-  function renderSessions() {
-    const q = (els.sessionSearch.value || "").trim().toLowerCase();
-    const filtered = state.sessions.filter((s) => {
+  function groupSessionsForDrawer(sessions, { waitingIds = [], runningIds = [], unreadIds = [], query = "" } = {}) {
+    const q = String(query || "").trim().toLowerCase();
+    const filtered = (sessions || []).filter((s) => {
       if (!q) return true;
       return (s.title || "").toLowerCase().includes(q) || (s.sessionId || "").toLowerCase().includes(q);
     });
+    if (!filtered.length) return [];
+    if (q) {
+      return [{ key: "search", label: "Matches", items: filtered, showHeader: false }];
+    }
+    const waitSet = new Set(waitingIds);
+    const runSet = new Set(runningIds);
+    const unreadSet = new Set(unreadIds);
+
+    const buckets = {
+      waiting: [],
+      working: [],
+      pinned: [],
+      ready: [],
+      recent: [],
+    };
+    filtered.forEach((s) => {
+      const sid = s.sessionId;
+      if (waitSet.has(sid)) buckets.waiting.push(s);
+      else if (runSet.has(sid)) buckets.working.push(s);
+      else if (s.pinned) buckets.pinned.push(s);
+      else if (unreadSet.has(sid)) buckets.ready.push(s);
+      else buckets.recent.push(s);
+    });
+
+    const defs = [
+      { key: "waiting", label: "Needs you", items: buckets.waiting },
+      { key: "working", label: "Working", items: buckets.working },
+      { key: "pinned", label: "Pinned", items: buckets.pinned },
+      { key: "ready", label: "Ready", items: buckets.ready },
+      { key: "recent", label: "Recent", items: buckets.recent },
+    ].filter((g) => g.items.length > 0);
+
+    const onlyRecent = defs.length === 1 && defs[0].key === "recent";
+    return defs.map((g) => ({ ...g, showHeader: !onlyRecent }));
+  }
+
+  function renderSessions() {
+    const q = (els.sessionSearch.value || "").trim();
+    const groups = groupSessionsForDrawer(state.sessions, {
+      waitingIds: state.waitingSessionIds,
+      runningIds: state.runningSessionIds,
+      unreadIds: state.unreadSessionIds,
+      query: q,
+    });
 
     els.sessionsList.innerHTML = "";
-    if (!filtered.length) {
+    if (!groups.length) {
       const empty = document.createElement("div");
       empty.className = "sessions-empty";
       empty.textContent = q ? "No matching threads" : "No saved conversations yet";
@@ -1333,7 +1406,45 @@
       return;
     }
 
-    filtered.forEach((s) => {
+    const nextBgWaitingId = state.waitingSessionIds.find((id) => id && id !== state.sessionId);
+    if (!q && nextBgWaitingId) {
+      const target = state.sessions.find((s) => s.sessionId === nextBgWaitingId);
+      const jumpBtn = document.createElement("button");
+      jumpBtn.type = "button";
+      jumpBtn.className = "drawer-jump-waiting";
+      const dot = document.createElement("span");
+      dot.className = "session-status-dot waiting";
+      const lbl = document.createElement("span");
+      lbl.className = "drawer-jump-waiting-label";
+      lbl.textContent = `Jump to waiting: ${(target && target.title) || "Conversation"}`;
+      const arrow = document.createElement("span");
+      arrow.className = "drawer-jump-waiting-arrow";
+      arrow.textContent = "→";
+      jumpBtn.append(dot, lbl, arrow);
+      jumpBtn.addEventListener("click", () => {
+        closeDrawer();
+        showChatView();
+        if (sendWS({ type: "load_session", sessionId: nextBgWaitingId, title: target ? target.title : undefined })) {
+          setSessionLoading(nextBgWaitingId, (target && target.title) || "Conversation");
+        }
+      });
+      els.sessionsList.appendChild(jumpBtn);
+    }
+
+    groups.forEach((group) => {
+      if (group.showHeader) {
+        const hdr = document.createElement("div");
+        hdr.className = `session-group-hdr kind-${group.key}`;
+        const labelSpan = document.createElement("span");
+        labelSpan.textContent = group.label;
+        const countSpan = document.createElement("span");
+        countSpan.className = "session-group-count";
+        countSpan.textContent = String(group.items.length);
+        hdr.append(labelSpan, countSpan);
+        els.sessionsList.appendChild(hdr);
+      }
+
+      group.items.forEach((s) => {
       const isLoadingTarget = state.loadingSessionId === s.sessionId;
       const isActive = state.loadingSessionId ? isLoadingTarget : s.sessionId === state.sessionId;
       const isPinned = Boolean(s.pinned);
@@ -1604,8 +1715,11 @@
       }
 
       els.sessionsList.appendChild(row);
+      });
     });
   }
+
+  window.AgDrawer = { groupSessionsForDrawer };
 
   els.sessionSearch.addEventListener("input", renderSessions);
   els.btnRefreshSessions.addEventListener("click", () => sendWS({ type: "list_sessions" }));
@@ -2099,6 +2213,31 @@
       hdr.textContent = uiLabel("⚠️", "Approval Required");
       card.appendChild(hdr);
 
+      const ctrl = getSessionControls();
+      const review = perm.review && typeof perm.review === "object" ? perm.review : null;
+      const isAutoEscalation = Boolean(
+        (review && (review.source === "autoReview" || review.reason || review.decision)) ||
+        (!ctrl.isTurboActive && ctrl.effectiveMode === "auto" && state.autoReviewSupported)
+      );
+      if (isAutoEscalation) {
+        const banner = document.createElement("div");
+        banner.className = "perm-review-banner";
+        const badge = document.createElement("span");
+        badge.className = "perm-review-badge";
+        badge.textContent =
+          review && review.decision
+            ? `Auto-review · ${review.decision}`
+            : "Auto-review";
+        banner.appendChild(badge);
+        const text = document.createElement("span");
+        text.className = "perm-review-text";
+        text.textContent =
+          (review && review.reason) ||
+          "Flagged by Auto mode safety review for your approval.";
+        banner.appendChild(text);
+        card.appendChild(banner);
+      }
+
       const tc = perm.toolCall || {};
       const detail = document.createElement("div");
       detail.className = "perm-detail";
@@ -2225,11 +2364,14 @@
     els.btnStop.classList.toggle("hidden", !state.isRunning);
     els.btnSend.classList.toggle("queue-mode", state.isRunning);
     els.btnSend.title = state.isRunning ? "Queue follow-up message" : "Send message";
-    els.promptInput.placeholder = voice && voice.isListening()
-      ? `Listening (${voiceApi.getEffectiveVoiceLang()})…`
-      : state.isRunning
-      ? "Queue follow-up…"
-      : "Message Antigravity…";
+    els.promptInput.placeholder =
+      voice && voice.isListening()
+        ? voice.isRecording && voice.isRecording()
+          ? "Recording voice note… tap Attach when done"
+          : `Listening (${voiceApi.getEffectiveVoiceLang()})…`
+        : state.isRunning
+        ? "Queue follow-up…"
+        : "Message Antigravity…";
     if (els.typingLabel) {
       const bgs = state.backgroundActivities || [];
       if (state.isRunning && bgs.length > 0) {
@@ -2463,6 +2605,8 @@
 
     els.promptInput.value = "";
     autoResizeInput();
+    stopAudioPreview();
+    state.attachments.forEach((a) => revokeAttachmentBlob(a));
     state.attachments = [];
     renderAttachments();
     hideSlashPopover();
@@ -3064,7 +3208,42 @@
     });
   }
 
+  let activeAudioPreview = null;
+  let activeAudioPreviewBtn = null;
+
+  function stopAudioPreview() {
+    if (activeAudioPreview) {
+      try {
+        activeAudioPreview.pause();
+        activeAudioPreview.currentTime = 0;
+      } catch (_) {}
+      activeAudioPreview = null;
+    }
+    if (activeAudioPreviewBtn) {
+      activeAudioPreviewBtn.textContent = "▶";
+      activeAudioPreviewBtn.setAttribute("aria-label", "Preview audio");
+      activeAudioPreviewBtn = null;
+    }
+  }
+
+  function revokeAttachmentBlob(att) {
+    if (att && att.blobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      try {
+        URL.revokeObjectURL(att.blobUrl);
+      } catch (_) {}
+      att.blobUrl = "";
+    }
+  }
+
+  function formatAudioDuration(sec) {
+    const s = Math.max(0, Math.round(Number(sec) || 0));
+    const m = Math.floor(s / 60);
+    const r = s % 60;
+    return `${m}:${String(r).padStart(2, "0")}`;
+  }
+
   function renderAttachments() {
+    stopAudioPreview();
     els.attachmentsPreview.innerHTML = "";
     els.attachmentsPreview.classList.toggle("hidden", state.attachments.length === 0);
     state.attachments.forEach((att, idx) => {
@@ -3076,20 +3255,67 @@
         img.alt = att.name;
         chip.appendChild(img);
       } else {
-        chip.className = "att-chip att-chip-file";
-        const ico = document.createElement("span");
-        ico.className = "att-file-icon";
-        ico.textContent = att.kind === "pdf" ? "📄" : att.kind === "audio" ? "🎵" : "📝";
+        chip.className = "att-chip att-chip-file" + (att.kind === "audio" ? " att-chip-audio" : "");
+        if (att.kind === "audio") {
+          const playBtn = document.createElement("button");
+          playBtn.type = "button";
+          playBtn.className = "att-audio-play";
+          playBtn.textContent = "▶";
+          playBtn.setAttribute("aria-label", `Preview ${att.name || "audio"}`);
+          playBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            if (activeAudioPreview && activeAudioPreviewBtn === playBtn) {
+              stopAudioPreview();
+              return;
+            }
+            stopAudioPreview();
+            const src =
+              att.blobUrl ||
+              (att.base64 ? `data:${att.mimeType || "audio/webm"};base64,${att.base64}` : "");
+            if (!src) return;
+            try {
+              const audio = new Audio(src);
+              activeAudioPreview = audio;
+              activeAudioPreviewBtn = playBtn;
+              playBtn.textContent = "⏸";
+              playBtn.setAttribute("aria-label", `Pause ${att.name || "audio"}`);
+              audio.addEventListener("ended", () => {
+                if (activeAudioPreview === audio) stopAudioPreview();
+              });
+              audio.addEventListener("error", () => {
+                if (activeAudioPreview === audio) stopAudioPreview();
+                showToast("Could not preview audio clip");
+              });
+              const p = audio.play();
+              if (p && typeof p.catch === "function") {
+                p.catch(() => {
+                  if (activeAudioPreview === audio) stopAudioPreview();
+                });
+              }
+            } catch (_) {
+              stopAudioPreview();
+            }
+          });
+          chip.appendChild(playBtn);
+        } else {
+          const ico = document.createElement("span");
+          ico.className = "att-file-icon";
+          ico.textContent = att.kind === "pdf" ? "📄" : "📝";
+          chip.appendChild(ico);
+        }
         const meta = document.createElement("span");
         meta.className = "att-file-meta";
         const nm = document.createElement("span");
         nm.className = "att-file-name";
-        nm.textContent = att.name || "file";
+        nm.textContent =
+          att.isVoiceNote && att.durationSec
+            ? `Voice note (${formatAudioDuration(att.durationSec)})`
+            : att.name || "file";
         const sz = document.createElement("span");
         sz.className = "att-file-size";
         sz.textContent = formatBytesShort(att.size);
         meta.append(nm, sz);
-        chip.append(ico, meta);
+        chip.append(meta);
       }
       const rm = document.createElement("button");
       rm.type = "button";
@@ -3097,7 +3323,8 @@
       rm.textContent = "×";
       rm.setAttribute("aria-label", `Remove ${att.name || "attachment"}`);
       rm.addEventListener("click", () => {
-        state.attachments.splice(idx, 1);
+        const [removed] = state.attachments.splice(idx, 1);
+        revokeAttachmentBlob(removed);
         renderAttachments();
         updateSendEnabled();
       });
@@ -3111,6 +3338,17 @@
   voice = voiceApi.createVoiceController({
     els,
     onUpdateRunningUI: updateRunningUI,
+    onAttachAudio: (att) => {
+      if (state.attachments.length >= MAX_ATTACHMENTS) {
+        revokeAttachmentBlob(att);
+        showToast(`Up to ${MAX_ATTACHMENTS} attachments per message`);
+        return;
+      }
+      state.attachments.push(att);
+      renderAttachments();
+      updateSendEnabled();
+      showToast("Voice note attached — tap Send when ready");
+    },
     showToast,
     autoResizeInput,
     updateSendEnabled,

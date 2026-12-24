@@ -416,6 +416,86 @@ def _compact_value(val: Any, limit: int = MAX_FIELD_CHARS, depth: int = 0) -> An
     return _truncate_str(str(val), limit)
 
 
+def _extract_auto_review_supported(agent_capabilities: dict[str, Any] | None) -> bool:
+    """Return True when the connected agy ACP server advertises _meta.antigravity.autoReview."""
+    if not isinstance(agent_capabilities, dict):
+        return False
+    meta = agent_capabilities.get("_meta")
+    if not isinstance(meta, dict):
+        return False
+    ag = meta.get("antigravity")
+    if not isinstance(ag, dict):
+        return False
+    return bool(ag.get("autoReview"))
+
+
+def _extract_permission_review(params: dict[str, Any] | None) -> dict[str, str] | None:
+    """Safely extract optional Auto-Review / escalation details from permission request params."""
+    if not isinstance(params, dict):
+        return None
+    candidates: list[tuple[str, Any]] = []
+    meta = params.get("_meta")
+    if isinstance(meta, dict):
+        ag = meta.get("antigravity")
+        if isinstance(ag, dict) and ag.get("autoReview") is not None:
+            candidates.append(("autoReview", ag.get("autoReview")))
+        if meta.get("autoReview") is not None:
+            candidates.append(("autoReview", meta.get("autoReview")))
+        candidates.append(("meta", meta))
+    if params.get("autoReview") is not None:
+        candidates.append(("autoReview", params.get("autoReview")))
+    tc = params.get("toolCall")
+    if isinstance(tc, dict):
+        tc_meta = tc.get("_meta")
+        if isinstance(tc_meta, dict):
+            tc_ag = tc_meta.get("antigravity")
+            if isinstance(tc_ag, dict) and tc_ag.get("autoReview") is not None:
+                candidates.append(("autoReview", tc_ag.get("autoReview")))
+            if tc_meta.get("autoReview") is not None:
+                candidates.append(("autoReview", tc_meta.get("autoReview")))
+            candidates.append(("meta", tc_meta))
+
+    reason = ""
+    decision = ""
+    source = ""
+    for src, obj in candidates:
+        if isinstance(obj, str) and obj.strip() and not reason:
+            reason = _truncate_str(obj.strip(), 300)
+            if src == "autoReview":
+                source = "autoReview"
+        elif isinstance(obj, dict):
+            for key in ("reason", "explanation", "rationale", "message", "summary"):
+                val = obj.get(key)
+                if isinstance(val, str) and val.strip() and not reason:
+                    reason = _truncate_str(val.strip(), 300)
+                    if src == "autoReview":
+                        source = "autoReview"
+                    break
+            for key in ("decision", "risk", "level", "verdict", "status"):
+                val = obj.get(key)
+                if isinstance(val, str) and val.strip() and not decision:
+                    decision = _truncate_str(val.strip(), 40)
+                    if src == "autoReview":
+                        source = "autoReview"
+                    break
+            if src == "autoReview" and not source and (reason or decision or obj):
+                source = "autoReview"
+
+    if not reason and isinstance(params.get("reason"), str) and params["reason"].strip():
+        reason = _truncate_str(params["reason"].strip(), 300)
+
+    if not reason and not decision and source != "autoReview":
+        return None
+    out: dict[str, str] = {}
+    if source:
+        out["source"] = source
+    if decision:
+        out["decision"] = decision
+    if reason:
+        out["reason"] = reason
+    return out or None
+
+
 @dataclass
 class PendingPermission:
     request_id: str
@@ -425,13 +505,17 @@ class PendingPermission:
     created_at: float = field(default_factory=time.time)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "requestId": self.request_id,
             "sessionId": self.session_id,
             "toolCall": self.params.get("toolCall") or {},
             "options": self.params.get("options") or [],
             "createdAt": self.created_at,
         }
+        review = _extract_permission_review(self.params)
+        if review:
+            out["review"] = review
+        return out
 
 
 @dataclass
@@ -3656,6 +3740,7 @@ class ACPClient:
                 "modes": copy.deepcopy(modes_obj),
                 "allowTurbo": self.allow_turbo,
                 "turboMode": self._turbo_active,
+                "autoReviewSupported": _extract_auto_review_supported(self.agent_capabilities),
                 "models": copy.deepcopy(models_obj),
                 "configOptions": copy.deepcopy(config_opts),
                 "availableCommands": self.available_commands,
@@ -3693,6 +3778,7 @@ class ACPClient:
             "modes": st.modes or self.modes,
             "allowTurbo": self.allow_turbo,
             "turboMode": self._turbo_active,
+            "autoReviewSupported": _extract_auto_review_supported(self.agent_capabilities),
             "models": st.models or self.models,
             "configOptions": st.config_options or self.config_options,
             "availableCommands": self.available_commands,

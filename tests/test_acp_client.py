@@ -2268,6 +2268,80 @@ for raw in sys.stdin:
             finally:
                 await client.stop()
 
+    async def test_auto_review_capability_and_permission_review_metadata(self) -> None:
+        import tempfile
+        from acp_client import PendingPermission, _extract_auto_review_supported, _extract_permission_review
+
+        self.assertTrue(_extract_auto_review_supported({"_meta": {"antigravity": {"autoReview": True}}}))
+        self.assertFalse(_extract_auto_review_supported({"_meta": {"antigravity": {"autoReview": False}}}))
+        self.assertFalse(_extract_auto_review_supported({}))
+
+        perm = PendingPermission(
+            request_id="req-1",
+            rpc_id=99,
+            session_id="sess-auto",
+            params={
+                "sessionId": "sess-auto",
+                "toolCall": {"name": "run_command", "rawInput": {"CommandLine": "ha core restart"}},
+                "options": [{"optionId": "allow_once", "name": "Allow", "kind": "allow_once"}],
+                "_meta": {
+                    "antigravity": {
+                        "autoReview": {
+                            "decision": "escalate",
+                            "reason": "Restarts Home Assistant Core and interrupts active automations.",
+                        }
+                    }
+                },
+            },
+        )
+        d = perm.to_dict()
+        self.assertEqual(
+            d["review"],
+            {
+                "source": "autoReview",
+                "decision": "escalate",
+                "reason": "Restarts Home Assistant Core and interrupts active automations.",
+            },
+        )
+        self.assertIsNone(_extract_permission_review({"toolCall": {"name": "read_file"}}))
+
+        script = r"""
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    m = msg.get("method")
+    mid = msg.get("id")
+    if m == "initialize":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {
+            "protocolVersion": 1,
+            "agentInfo": {"name": "Antigravity ACP Server", "version": "1.6.4"},
+            "agentCapabilities": {"_meta": {"antigravity": {"autoReview": True}}},
+        }}) + "\n")
+        sys.stdout.flush()
+    elif m == "session/new":
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": {
+            "sessionId": "sess-auto",
+            "modes": {"currentModeId": "auto", "availableModes": [{"id": "default", "name": "Default"}, {"id": "auto", "name": "Auto"}]},
+            "configOptions": [],
+        }}) + "\n")
+        sys.stdout.flush()
+"""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            script_path = Path(tmpdir) / "mock_acp.py"
+            script_path.write_text(script, encoding="utf-8")
+            client = ACPClient(
+                command=[sys.executable, "-u", str(script_path)],
+                cwd=tmpdir,
+                default_mode="auto",
+            )
+            try:
+                await client.start()
+                snap = await client.new_session()
+                self.assertTrue(snap["autoReviewSupported"])
+                self.assertEqual(snap["modes"]["currentModeId"], "auto")
+            finally:
+                await client.stop()
+
 
 class TestACPClientLive(unittest.IsolatedAsyncioTestCase):
     @unittest.skipUnless(shutil.which("agy"), "agy binary not installed")

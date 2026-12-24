@@ -2,6 +2,20 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.10.0-beta.1
+- **Agent-View Drawer Grouping & Waiting Counter**:
+  - Groups the conversation drawer into non-empty status sections (**Needs you** → **Working** → **Pinned** → **Ready** → **Recent**, falling back to a flat list while searching) with section count pills and a one-tap **Jump to waiting** banner when a background chat needs approval or an answer
+  - Upgrades the header menu button with a numeric amber counter badge whenever background chats are waiting for input
+- **Native Voice Notes (`MediaRecorder` → ACP `audio`) & Audio Preview**:
+  - Adds a **Voice Note** recording mode alongside browser **Dictation** (`SpeechRecognition`) in **Settings → Account & system → Voice input** and the mic long-press/right-click popover — automatically usable in browsers/WebViews without `SpeechRecognition` and ideal for mixed languages (takes advantage of `agy 1.6.4`'s fixed audio token estimation)
+  - Live recording bar with elapsed timer, **Cancel**, and **Attach** (never auto-sends; 5-min / 10 MB cap; releases mic tracks cleanly on stop/cancel/tab-hide), plus an inline **▶ Play / Pause** preview on attached audio chips (with `media-src 'self' data: blob:;` added to CSP)
+- **Auto-Mode & `autoReview` Escalation Support**:
+  - Exposes `autoReviewSupported` from ACP `agentCapabilities._meta.antigravity.autoReview` and forwards safe `_meta` / `autoReview` / `reason` details on permission requests so escalated approval cards display an **Auto-review** badge and explanation
+  - Adds distinct header mode-pill styling for `auto`, `plan`, and `turbo`, and updates Auto mode's description to reflect `agy 1.6.0`'s automatic approval of read-only MCP queries (`ha-mcp`, `esphome`)
+- **Upgraded Storage Breakdown, Keep-Recent Safeguard & Dry-Run Preview**:
+  - Adds a **Storage breakdown** row (**Summary DB** + **Artifacts**) under **Settings → Account & system → Saved conversations** and reports summary DB space reclaimed after `agy 1.6.4`'s automatic VACUUM/compaction
+  - Adds a **Keep latest** safeguard (`0 / 5 / 10 / 25`, default `5` via `--keep-recent`) and a **Preview** (`--dry-run`) button to inspect how many chats and bytes will be freed before confirming **Delete**
+
 ## 1.9.2-beta.2
 - **Assistant Footer Alignment & Historical Timestamp Backfill Fixes**:
   - Changed `.msg-assistant-footer` from `justify-content: space-between` to `justify-content: flex-start` so **Copy** and **⑂ Fork** always stay grouped on the left even if a message has no timestamp (while `.msg-time` still aligns flush right via `margin-left: auto`)

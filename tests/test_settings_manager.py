@@ -219,7 +219,17 @@ class SettingsManagerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("key=1", secret["target"])
         self.assertEqual(snap["mcp"][2]["target"], "npx -y @github/mcp-server")
         self.assertEqual(snap["plugins"], [{"name": "p1", "version": "1.0", "source": "", "description": "", "enabled": False}])
-        self.assertEqual(snap["conversations"], {"count": 48, "size": "214.0 MB"})
+        self.assertEqual(
+            snap["conversations"],
+            {
+                "count": 48,
+                "size": "214.0 MB",
+                "summaryDbBytes": 0,
+                "summaryDbSize": "0 B",
+                "artifactsBytes": 0,
+                "artifactsSize": "0 B",
+            },
+        )
         self.assertFalse(snap["remote"]["active"])
         self.assertEqual(
             snap["notify_services"],
@@ -372,6 +382,65 @@ class SettingsWebSocketCommandTests(unittest.IsolatedAsyncioTestCase):
         sent.clear()
         await server._dispatch_ws_command(None, None, broadcast, send_json, {"type": "settings_get"}, mgr)
         self.assertEqual([m["type"] for m in sent], ["settings_state"])
+
+    async def test_conversations_storage_breakdown_preview_and_keep_recent(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name) / ".gemini" / "antigravity-cli"
+        brain_dir = base / "brain" / "sess-1"
+        brain_dir.mkdir(parents=True)
+        summary_db = base / "conversation_summaries.db"
+        summary_db.write_bytes(b"x" * (20 * 1024))
+        (brain_dir / "note.md").write_bytes(b"y" * (4 * 1024))
+
+        calls: list[list[str]] = []
+
+        async def runner(cmd: list[str], _timeout: float) -> tuple[int, str, str]:
+            calls.append(list(cmd))
+            if "list" in cmd:
+                return (0, "Saved conversations: 12 (total 55.0 MB)\n", "")
+            if "--dry-run" in cmd:
+                return (0, "Would delete 4 conversation(s) freeing 12.3 MB\n", "")
+            if "clean" in cmd:
+                # Simulate agy 1.6.4 auto-vacuuming summary DB after cleanup
+                summary_db.write_bytes(b"x" * (4 * 1024))
+                return (0, "Deleted 4 conversation(s) freeing 12.3 MB\n", "")
+            return (0, "", "")
+
+        mgr = SettingsManager(
+            home=tmp.name,
+            options_path=Path(tmp.name) / "options.json",
+            supervisor_token="",
+            runner=runner,
+        )
+
+        conv = await mgr.conversations()
+        self.assertEqual(conv["count"], 12)
+        self.assertEqual(conv["size"], "55.0 MB")
+        self.assertEqual(conv["summaryDbBytes"], 20 * 1024)
+        self.assertEqual(conv["summaryDbSize"], "20.0 KB")
+        self.assertEqual(conv["artifactsBytes"], 4 * 1024)
+        self.assertEqual(conv["artifactsSize"], "4.0 KB")
+
+        preview = await mgr.run_action("conversations_clean_preview", {"olderThan": "30d", "keepRecent": 5})
+        self.assertEqual(preview, "Preview: Would delete 4 conversation(s) freeing 12.3 MB")
+        self.assertEqual(
+            calls[-1],
+            ["agy", "conversations", "clean", "--older-than", "30d", "--keep-recent", "5", "--dry-run"],
+        )
+
+        cleaned = await mgr.run_action("conversations_clean", {"olderThan": "30d", "keepRecent": 10})
+        self.assertIn("Deleted 4 conversation(s) freeing 12.3 MB", cleaned)
+        self.assertIn("summary DB compacted by 16.0 KB", cleaned)
+        self.assertEqual(
+            calls[-1],
+            ["agy", "conversations", "clean", "--older-than", "30d", "--keep-recent", "10", "--yes"],
+        )
+
+        with self.assertRaises(SettingsError):
+            await mgr.run_action("conversations_clean_preview", {"olderThan": "30d", "keepRecent": 99})
+        with self.assertRaises(SettingsError):
+            await mgr.run_action("conversations_clean", {"olderThan": "30d", "keepRecent": "5; rm -rf /"})
 
 
 if __name__ == "__main__":
