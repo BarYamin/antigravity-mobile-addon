@@ -340,7 +340,7 @@ const ctrl = window.AgSettings.createSettingsController({
   },
 });
 
-ctrl.render();
+ctrl.renderSettings();
 
 const allText = findAll(settingsBody, (n) => Boolean(n.textContent)).map((n) => n.textContent);
 const previewBtn = findAll(settingsBody, (n) => n.tagName === 'BUTTON' && n.textContent === 'Preview')[0];
