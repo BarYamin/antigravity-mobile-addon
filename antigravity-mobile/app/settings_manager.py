@@ -63,6 +63,59 @@ ADDON_OPTION_TYPES: dict[str, Any] = {
 HA_ONLY_ADDON_OPTIONS = {"allow_turbo_mode", "enable_terminal_tab", "allowed_non_admin_users"}
 
 CONVERSATION_AGES = {"7d", "30d", "90d", "180d"}
+CONVERSATION_KEEP_RECENT = {0, 5, 10, 25}
+
+
+def _format_bytes_short(size: int) -> str:
+    n = max(0, int(size or 0))
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    if n < 1024 * 1024 * 1024:
+        return f"{n / (1024 * 1024):.1f} MB"
+    return f"{n / (1024 * 1024 * 1024):.2f} GB"
+
+
+def _dir_size_bounded(root: Path, max_entries: int = 5000) -> int:
+    """Compute directory byte size without following symlinks and with a strict entry cap."""
+    if not root.is_dir():
+        return 0
+    total = 0
+    seen = 0
+    stack: list[Path] = [root]
+    while stack and seen < max_entries:
+        cur = stack.pop()
+        try:
+            with os.scandir(cur) as it:
+                for entry in it:
+                    seen += 1
+                    if seen > max_entries:
+                        break
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                        elif entry.is_dir(follow_symlinks=False):
+                            stack.append(Path(entry.path))
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def _parse_keep_recent(raw: Any) -> int:
+    if raw is None or raw == "":
+        return 0
+    try:
+        val = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise SettingsError("Keep-recent count must be 0, 5, 10, or 25") from exc
+    if val not in CONVERSATION_KEEP_RECENT:
+        raise SettingsError("Keep-recent count must be 0, 5, 10, or 25")
+    return val
 
 
 class SettingsError(ValueError):
@@ -204,8 +257,12 @@ class SettingsManager:
     # ------------------------------------------------------------------
 
     @property
+    def agy_app_data_dir(self) -> Path:
+        return self.home / ".gemini" / "antigravity-cli"
+
+    @property
     def agy_settings_path(self) -> Path:
-        return self.home / ".gemini" / "antigravity-cli" / "settings.json"
+        return self.agy_app_data_dir / "settings.json"
 
     @property
     def config_dir(self) -> Path:
@@ -569,12 +626,37 @@ class SettingsManager:
             )
         return [p for p in items if p["name"]]
 
+    def _summary_db_bytes(self) -> int:
+        base = self.agy_app_data_dir
+        total = 0
+        for name in (
+            "conversation_summaries.db",
+            "conversation_summaries.db-wal",
+            "conversation_summaries.db-shm",
+        ):
+            p = base / name
+            try:
+                if p.is_file() and not p.is_symlink():
+                    total += p.stat().st_size
+            except OSError:
+                continue
+        return total
+
     async def conversations(self) -> dict[str, Any]:
         out = await self._agy("conversations", "list", "--limit", "1")
         m = re.search(r"Saved conversations:\s*(\d+)\s*\(total\s*([^)]+)\)", out)
-        if not m:
-            return {"count": 0, "size": ""}
-        return {"count": int(m.group(1)), "size": m.group(2).strip()}
+        count = int(m.group(1)) if m else 0
+        size = m.group(2).strip() if m else ""
+        summary_db_bytes = self._summary_db_bytes()
+        artifacts_bytes = _dir_size_bounded(self.agy_app_data_dir / "brain")
+        return {
+            "count": count,
+            "size": size,
+            "summaryDbBytes": summary_db_bytes,
+            "summaryDbSize": _format_bytes_short(summary_db_bytes) if summary_db_bytes > 0 else "0 B",
+            "artifactsBytes": artifacts_bytes,
+            "artifactsSize": _format_bytes_short(artifacts_bytes) if artifacts_bytes > 0 else "0 B",
+        }
 
     async def remote_control(self) -> dict[str, Any]:
         out = await self._agy("remote-control", "status", timeout=10)
@@ -677,12 +759,38 @@ class SettingsManager:
                 out = await self._agy("conversations", "compact", "--yes", timeout=300)
                 return out.splitlines()[-1] if out else "Compacted idle conversations"
 
+            if action == "conversations_clean_preview":
+                age = str(args.get("olderThan") or "")
+                if age not in CONVERSATION_AGES:
+                    raise SettingsError("Pick how old conversations must be")
+                keep_recent = _parse_keep_recent(args.get("keepRecent"))
+                cmd_args = ["conversations", "clean", "--older-than", age]
+                if keep_recent > 0:
+                    cmd_args.extend(["--keep-recent", str(keep_recent)])
+                cmd_args.append("--dry-run")
+                out = await self._agy(*cmd_args, timeout=60)
+                lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+                if not lines:
+                    return f"Preview: no conversations older than {age} matched."
+                return f"Preview: {lines[-1]}"
+
             if action == "conversations_clean":
                 age = str(args.get("olderThan") or "")
                 if age not in CONVERSATION_AGES:
                     raise SettingsError("Pick how old conversations must be")
-                out = await self._agy("conversations", "clean", "--older-than", age, "--yes", timeout=300)
-                return out.splitlines()[-1] if out else f"Deleted conversations older than {age}"
+                keep_recent = _parse_keep_recent(args.get("keepRecent"))
+                before_db = self._summary_db_bytes()
+                cmd_args = ["conversations", "clean", "--older-than", age]
+                if keep_recent > 0:
+                    cmd_args.extend(["--keep-recent", str(keep_recent)])
+                cmd_args.append("--yes")
+                out = await self._agy(*cmd_args, timeout=300)
+                after_db = self._summary_db_bytes()
+                base_msg = out.splitlines()[-1] if out else f"Deleted conversations older than {age}"
+                if before_db > 0 and after_db < before_db:
+                    saved = _format_bytes_short(before_db - after_db)
+                    return f"{base_msg} (summary DB compacted by {saved})"
+                return base_msg
 
             if action in ("remote_start", "remote_stop"):
                 verb = action.split("_", 1)[1]
