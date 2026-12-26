@@ -55,7 +55,7 @@ Prebuilt multi-architecture Docker images (**`amd64`** & **`aarch64`**) are publ
 ### Execution Modes Explained
 - **`default`**: Prompts for approval before running commands or editing files.
 - **`accept-edits`**: Automatically approves file edits inside the workspace while still asking before shell commands.
-- **`auto`**: Uses `agy`'s built-in auto mode (note: `agy` automatically enables nested sandboxing in `auto`, which is restricted inside HA OS containers — prefer `turbo` for zero-prompt container execution).
+- **`auto`**: Uses `agy`'s built-in **Auto-review** safety gate (`_meta.antigravity.autoReview`), automatically approving workspace edits, safe commands, and read-only MCP queries (`ha-mcp`, `esphome`) while escalating risky or irreversible actions to an approval card with an **Auto-review** badge and explanation (note: nested terminal sandboxing remains disabled inside HA OS containers; prefer `turbo` for zero-prompt shell execution).
 - **`turbo` (opt-in)**: Requires **`allow_turbo_mode: true`** in Configuration. Launches `agy acp --dangerously-skip-permissions` with nested `sbox` disabled (`enableTerminalSandbox: false`), providing smooth zero-prompt execution inside the Home Assistant container. Once opted in, you can switch live between `Default`, `Accept edits`, `Plan`, and **`⚡ Turbo`** right from the Mode dropdown.
 - **`plan`**: Read-only planning mode before making any changes.
 
@@ -69,7 +69,7 @@ Type `/` (or tap the **`/`** button next to the composer) to open the searchable
 - **`/btw <question>`** — Ask a quick read-only side question in a parallel fork without interrupting the active turn (bare `/btw` reopens the latest answer for the current chat).
 - **`/artifact`** (or `/artifact <filename>`) — Browse, preview, download, and share conversation artifacts and `scratch/` files (tapping artifact `file://` links in chat also opens the viewer directly).
 - **`/usage`** — Opens the live Quota & Usage modal with your Account Plan banner, a **This Session** context window & token card, and model quota bars with reset timers (hybrid ACP-first with `agy usage --json` fallback).
-- **`/settings`** — Opens the full Settings view for `agy` defaults, account plan, default-off Home Assistant permission presets, Connected apps, UI appearance themes (`Default` / `Minimal`), opt-in browser voice dictation, MCP/plugin integrations, and add-on options.
+- **`/settings`** — Opens the full Settings view for `agy` defaults, account plan, default-off Home Assistant permission presets, Connected apps, UI appearance themes (`Default` / `Minimal`), opt-in voice input (Dictation + native Voice Notes), conversation storage breakdown & dry-run cleanup, MCP/plugin integrations, and add-on options.
 - **`/model`** — Opens the session settings screen for Model & Thinking Level.
 - **`/mode`** — Opens the session settings screen for Execution Mode.
 - **`/conversations`** — Opens the drawer and focuses the conversation search/switcher.
@@ -95,11 +95,11 @@ All skills and workflows advertised by `agy acp` (such as `/compact`, `/plan`, `
 
 ## Conversations & Background Tasks
 
-- **Switch chats without interrupting active runs**: Moving between conversations never cancels an in-progress turn. The drawer and top-left **☰** button display live status indicators:
+- **Agent-View drawer grouping & non-blocking background runs**: Moving between conversations never cancels an in-progress turn. The drawer groups chats into non-empty **Needs you** → **Working** → **Pinned** → **Ready** → **Recent** sections with count pills and a one-tap **Jump to waiting** banner, while the top-left **☰** button displays a numeric amber waiting counter or status dot:
   - **`● Working`** (blue pulse) — agent is actively processing in the background.
   - **`● Needs input`** (amber pulse) — agent is waiting on an approval prompt or an interactive `ask_question` choice (tap any option button right in chat to reply).
   - **`● Ready`** (green) — a background turn finished while you were viewing another conversation.
-- **Pin, Rename, Fork & Delete**: Tap **`⋮`** on any conversation row to **Pin** (`📌`, sorted to the top), **Rename** inline, **Fork** (`⑂`), or **Delete** (2-tap confirmation). You can also branch from any assistant turn with its **`⑂ Fork`** button, and attach up to 4 images, PDFs, audio clips, or UTF-8 text/code files via the paperclip button. Pin and custom title metadata persist in `/data/session_meta.json`.
+- **Pin, Rename, Fork, Delete & Voice Notes**: Tap **`⋮`** on any conversation row to **Pin** (`📌`), **Rename** inline, **Fork** (`⑂`), or **Delete** (2-tap confirmation). You can also branch from any assistant turn with its **`⑂ Fork`** button, attach up to 4 images, PDFs, audio clips (with inline **▶ / ⏸** preview), or UTF-8 text/code files via the paperclip button, or enable **Voice input** in Settings to dictate text or record native **Voice Notes** (`MediaRecorder` → ACP `audio` block). Pin and custom title metadata persist in `/data/session_meta.json`.
 - **Mid-turn follow-up queueing**: You can type and send follow-up prompts while the agent is still working. Queued messages appear in an **`⏳ Queued`** bar above the input box (with `×` to cancel) and dispatch automatically as soon as the current turn completes.
 - **Live background-activity pills**: When the agent schedules a timer (`⏱️` with live countdown), launches a subagent (`🤖`), or runs a background command (`⚙️`), live status pills appear directly above the typing indicator.
 - **Completion notifications (optional, customizable)**: In **Settings → Account & system → Notifications**, pick one or more discovered Home Assistant notification devices (e.g. your Companion App phone), choose whether to notify on finish, failure, or approval/answer needed, optionally turn off “Only when I’m not viewing the chat,” set a custom title, and tap **Send test** to verify delivery. Notifications include a concise, Markdown-stripped 1-sentence summary (with bearer tokens and API keys automatically redacted), and tapping a Home Assistant Companion App notification (`mobile_app_*`) opens Antigravity directly into the relevant conversation. Every selected device receives notifications (including chat titles) for all conversations, including other users' chats when `per_user_chats` is enabled.

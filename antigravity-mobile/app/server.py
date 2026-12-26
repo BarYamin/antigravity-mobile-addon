@@ -61,6 +61,7 @@ _INDEX_CSP = (
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data: blob:; "
+    "media-src 'self' data: blob:; "
     "connect-src 'self' blob: ws: wss:; "
     "frame-src 'self'; "
     "object-src 'none'; "

@@ -2,6 +2,22 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.10.0
+- **Agent-View Drawer Grouping & Waiting Counter** ([#33](https://github.com/BarYamin/antigravity-mobile-addon/pull/33)):
+  - Groups the conversation drawer into non-empty status sections (**Needs you** → **Working** → **Pinned** → **Ready** → **Recent**, falling back to a flat list while searching) with section count pills and a one-tap **Jump to waiting** banner whenever a background chat needs approval or an answer
+  - Upgrades the header menu button (**☰**) with a numeric amber counter badge when background chats are waiting for input
+- **Native Voice Notes (`MediaRecorder` → ACP `audio`) & Audio Preview** ([#33](https://github.com/BarYamin/antigravity-mobile-addon/pull/33)):
+  - Adds a **Voice Note** recording mode alongside browser **Dictation** (`SpeechRecognition`) in **Settings → Account & system → Voice input** and the mic long-press/right-click popover — works even in browsers/WebViews without `SpeechRecognition`, handles mixed languages naturally, and benefits from `agy 1.6.4`'s fixed audio token accounting
+  - Live recording bar with elapsed timer, **Cancel**, and **Attach** (never auto-sends; 5-min / 10 MB cap; stops mic tracks cleanly on stop/cancel/tab-hide), plus inline **▶ / ⏸** playback preview on attached audio chips (`media-src 'self' data: blob:;` added to CSP)
+- **Auto-Mode & `autoReview` Escalation Support** ([#33](https://github.com/BarYamin/antigravity-mobile-addon/pull/33)):
+  - Exposes `autoReviewSupported` from ACP `agentCapabilities._meta.antigravity.autoReview` and forwards safe `_meta` / `autoReview` / `reason` details on permission requests so escalated approval cards display an **Auto-review** badge and explanation
+  - Adds distinct header mode-pill styling for `auto`, `plan`, and `turbo`, and updates Auto mode's description to reflect `agy 1.6.0`'s automatic approval of read-only MCP queries (`ha-mcp`, `esphome`)
+- **Upgraded Storage Breakdown, Keep-Recent Safeguard & Dry-Run Preview** ([#33](https://github.com/BarYamin/antigravity-mobile-addon/pull/33)):
+  - Adds a **Storage breakdown** row (**Summary DB** + **Artifacts**) under **Settings → Account & system → Saved conversations** and reports summary DB space reclaimed after `agy 1.6.4`'s automatic VACUUM/compaction
+  - Adds a **Keep latest** safeguard (`0 / 5 / 10 / 25`, default `5` via `--keep-recent`) and a **Preview** (`--dry-run`) button to inspect matched chats and space to be freed before confirming **Delete**
+- **Bundled `agy 1.6.4`**:
+  - Prebuilt images bundle **`agy 1.6.4`** (fixing `ask_question` permission-step hangs, `logout`/`authenticate` races, MCP `toolSummary`/invalid-schema/canceled-load bugs, audio token estimation, headless session filtering in `session/list`, `/fork` swarm-state isolation, and automatic summary DB compaction)
+
 ## 1.9.2
 - **Neutral Inline File Chips for Non-Artifact Paths**:
   - Unreachable container `file://` references (such as `/homeassistant/automations.yaml` or `/share/.../README.md`) now render as subtle, non-clickable inline file chips (`📄 filename` styled like inline code) instead of blue link buttons, while downloadable conversation artifacts and `scratch/` files (`brain/<session_id>/...`) remain clickable links that open the artifact viewer
