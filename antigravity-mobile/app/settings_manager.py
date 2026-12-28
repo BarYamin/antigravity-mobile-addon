@@ -798,7 +798,17 @@ class SettingsManager:
                 return "Remote control started" if verb == "start" else "Remote control stopped"
 
             if action == "cli_update":
+                try:
+                    before_ver = await self.cli_version()
+                except SettingsError:
+                    before_ver = ""
                 out = await self._agy("update", timeout=300)
+                try:
+                    after_ver = await self.cli_version()
+                except SettingsError:
+                    after_ver = ""
+                if after_ver and before_ver and after_ver != before_ver:
+                    return f"Updated agy to {after_ver}. Restart agy to apply."
                 return out.splitlines()[-1] if out else "agy is up to date"
 
             if action == "logout":

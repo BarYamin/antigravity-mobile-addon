@@ -2,6 +2,11 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.10.1-beta.2
+- **Automatic Idle Reload & Restart Prompt for `agy` CLI Updates**:
+  - Startup background auto-updates (`00-setup-antigravity.sh`) now write an atomic update marker (`/tmp/agy_updated_version`) whenever a newer `agy` version is installed; `server.py` detects it and cleanly restarts `agy acp` automatically if idle (preserving the active session and never interrupting a running turn)
+  - **Settings** now compares the on-disk `agy --version` against the live running `agy acp` version (`agentInfo.version`) and shows a clear **Restart agy** banner & button (plus `Installed X · Running Y` readout and post-**Update now** prompt) whenever a newer binary is waiting on disk
+
 ## 1.10.1-beta.1
 - **Structured Interactive `ask_question` Cards**:
   - Replaces raw prompt-box appending with stateful in-card selection (radio circles for single-select that swap choices instead of duplicating lines, checkboxes for `is_multi_select: true`, per-question **Other…** inline text inputs, and **Clear** / **Submit answers (N/M)** footer — preserving 1-tap instant submit for single radio questions)

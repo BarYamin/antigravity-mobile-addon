@@ -83,7 +83,17 @@ if [ ! -x "/root/.local/bin/agy" ] && ! command -v agy >/dev/null 2>&1; then
     fi
 elif [ "${AGY_AUTO_UPDATE}" = "true" ]; then
     bashio::log.info "Checking for Antigravity CLI updates in background..."
-    (install_agy_safely || true) </dev/null >/dev/null 2>&1 &
+    rm -f /tmp/agy_updated_version /tmp/agy_updated_version.tmp
+    (
+        before_ver=$(agy --version 2>/dev/null | head -n 1 | tr -d '\r\n' || true)
+        if install_agy_safely; then
+            after_ver=$(agy --version 2>/dev/null | head -n 1 | tr -d '\r\n' || true)
+            if [ -n "${after_ver}" ] && [ "${after_ver}" != "${before_ver}" ]; then
+                printf '%s\n' "${after_ver}" > /tmp/agy_updated_version.tmp \
+                    && mv -f /tmp/agy_updated_version.tmp /tmp/agy_updated_version
+            fi
+        fi
+    ) </dev/null >/dev/null 2>&1 &
 fi
 
 # 3. Install Home Assistant Harness into ~/.gemini/config/
