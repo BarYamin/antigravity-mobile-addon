@@ -91,6 +91,20 @@
     '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg>';
 
 
+  function normalizeCliVersion(raw) {
+    let text = String(raw || "").trim();
+    if (!text) return "";
+    if (/^agy\s+/i.test(text)) text = text.replace(/^agy\s+/i, "").trim();
+    return (text.split(/\s+/)[0] || "").trim();
+  }
+
+  function getCliVersionMismatch(installedRaw, runningRaw) {
+    const installed = normalizeCliVersion(installedRaw);
+    const running = normalizeCliVersion(runningRaw);
+    if (!installed || !running || installed === running) return null;
+    return { installed, running };
+  }
+
   function createSettingsController({
     els,
     state,
@@ -509,6 +523,17 @@
           )
         );
       }
+      const d = sData();
+      const cliMismatch = getCliVersionMismatch(d.version, state.agentVersion);
+      const triggerRestartAgy = () => {
+        state.settings.agyChanged = false;
+        state.settings.mcpChanged = false;
+        state.settings.cliUpdated = false;
+        showToast("Restarting agy…");
+        sendWS({ type: "restart_acp" });
+        renderSettings();
+      };
+
       if (state.settings.addonChanged) {
         out.push(
           h(
@@ -518,18 +543,26 @@
             btn("Restart add-on", () => settingsAction("addon_restart"), { busy: isBusy("addon_restart") })
           )
         );
+      } else if (state.isAdmin !== false && (cliMismatch || state.settings.cliUpdated)) {
+        out.push(
+          h(
+            "div",
+            { class: "set-notice" },
+            h("span", {
+              text: cliMismatch
+                ? `agy ${cliMismatch.installed} is installed on disk (running ${cliMismatch.running}). Restart agy to apply.`
+                : "Antigravity CLI updated on disk. Restart agy to use the new version.",
+            }),
+            btn("Restart agy", triggerRestartAgy)
+          )
+        );
       } else if (state.settings.mcpChanged) {
         out.push(
           h(
             "div",
             { class: "set-notice" },
             h("span", { text: "MCP configuration updated. Restart agy to connect." }),
-            btn("Restart agy", () => {
-              state.settings.mcpChanged = false;
-              showToast("Restarting agy…");
-              sendWS({ type: "restart_acp" });
-              renderSettings();
-            })
+            btn("Restart agy", triggerRestartAgy)
           )
         );
       } else if (state.settings.agyChanged) {
@@ -538,13 +571,7 @@
             "div",
             { class: "set-notice" },
             h("span", { text: "Saved to settings.json. Restart agy to apply it to running chats." }),
-            btn("Restart agy", () => {
-              state.settings.agyChanged = false;
-              state.settings.mcpChanged = false;
-              showToast("Restarting agy…");
-              sendWS({ type: "restart_acp" });
-              renderSettings();
-            })
+            btn("Restart agy", triggerRestartAgy)
           )
         );
       }
@@ -620,11 +647,18 @@
       const harness = d.harness || {};
       const conv = d.conversations || {};
 
+      const statusMismatch = getCliVersionMismatch(d.version, state.agentVersion);
+      const runningVer = normalizeCliVersion(state.agentVersion) || normalizeCliVersion(d.version);
       const status = h(
         "div",
         { class: "set-status" },
         h("span", { class: "conn-dot " + (state.acpConnected ? "online" : "offline"), "aria-hidden": "true" }),
-        h("span", { class: "set-status-text", text: `agy ${d.version || state.agentVersion || ""} · ${state.acpConnected ? "connected" : "not connected"}` }),
+        h("span", {
+          class: "set-status-text",
+          text: `agy ${runningVer} · ${state.acpConnected ? "connected" : "not connected"}${
+            statusMismatch ? ` (${statusMismatch.installed} ready)` : ""
+          }`,
+        }),
         readOnlyNonAdmin
           ? null
           : btn("Restart agy", () => {
@@ -1263,7 +1297,28 @@
 
         setHeader("Antigravity CLI", "agy update"),
         setGroup(
-          h("div", { class: "set-row" }, labelBlock("Version", null, d.version ? d.version : errors.version || "Unknown"), btn("Update now", () => settingsAction("cli_update"), { busy: isBusy("cli_update") })),
+          (() => {
+            const cliMismatch = getCliVersionMismatch(d.version, state.agentVersion);
+            const verDesc = cliMismatch
+              ? `Installed ${cliMismatch.installed} · Running ${cliMismatch.running} (restart agy to apply)`
+              : d.version
+              ? d.version
+              : errors.version || "Unknown";
+            return h(
+              "div",
+              { class: "set-row" },
+              labelBlock("Version", null, verDesc),
+              cliMismatch
+                ? btn("Restart agy", () => {
+                    state.settings.cliUpdated = false;
+                    showToast("Restarting agy…");
+                    sendWS({ type: "restart_acp" });
+                    renderSettings();
+                  })
+                : null,
+              btn("Update now", () => settingsAction("cli_update"), { busy: isBusy("cli_update") })
+            );
+          })(),
           toggleRow("Update on add-on start", "agy_auto_update", addon.agy_auto_update !== false, (on) => addonUpdate({ agy_auto_update: on }), { disabled: !addon.available }),
           h("button", { type: "button", class: "set-row set-link", onclick: () => runLocalSlashCommand("changelog") }, labelBlock("Release notes"), h("span", { class: "set-chevron", html: CHEVRON }))
         ),
@@ -1578,6 +1633,8 @@
 
   window.AgSettings = {
     PERMISSION_PRESETS,
+    normalizeCliVersion,
+    getCliVersionMismatch,
     createSettingsController,
   };
 })();

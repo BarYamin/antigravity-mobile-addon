@@ -78,6 +78,72 @@ _ADMIN_ONLY_WS_COMMANDS = frozenset({
     "cancel_login",
 })
 
+AGY_UPDATE_MARKER_PATH = Path("/tmp/agy_updated_version")
+
+
+def _normalize_agy_version(raw: str | None) -> str:
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    if text.lower().startswith("agy "):
+        text = text[4:].strip()
+    return text.split()[0].strip() if text else ""
+
+
+async def check_and_apply_agy_update_marker(
+    client: ACPClient,
+    marker_path: Path = AGY_UPDATE_MARKER_PATH,
+    *,
+    per_user_active: bool = False,
+) -> str:
+    """Consume a startup background-update marker and restart ACP if idle and version changed."""
+    if not marker_path.is_file():
+        return "absent"
+    try:
+        raw = marker_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return "absent"
+    finally:
+        try:
+            marker_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    new_ver = _normalize_agy_version(raw)
+    if not new_ver:
+        return "empty"
+
+    running_ver = _normalize_agy_version((client.agent_info or {}).get("version"))
+    if client.connected and running_ver and running_ver == new_ver:
+        return "already_running"
+
+    if client.has_any_running:
+        logger.info(
+            "Background agy update installed %s (running %s), but a turn is active; skipping automatic restart.",
+            new_ver,
+            running_ver or "unknown",
+        )
+        return "busy"
+
+    logger.info(
+        "Background agy update installed %s (was %s); restarting idle ACP subprocess to apply.",
+        new_ver,
+        running_ver or "unknown",
+    )
+    prev_sid = client.active_session_id
+    prev_title = client.session_title
+    try:
+        await client.restart()
+        if not per_user_active:
+            if prev_sid:
+                await client.load_session(prev_sid, title=prev_title)
+            else:
+                await client.new_session()
+        return "restarted"
+    except Exception as exc:
+        logger.warning("Failed to reload ACP after background agy update to %s: %s", new_ver, exc)
+        return "error"
+
 
 def _is_per_user_chats_enabled(settings_mgr: SettingsManager | None) -> bool:
     """Return True when per-user UI conversation separation is enabled."""
@@ -424,10 +490,27 @@ def create_app(
 
         app_inst["boot_task"] = asyncio.create_task(_boot_acp(), name="acp-boot")
 
+        async def _watch_agy_update_marker() -> None:
+            try:
+                for _ in range(40):
+                    await asyncio.sleep(3.0)
+                    outcome = await check_and_apply_agy_update_marker(
+                        client,
+                        AGY_UPDATE_MARKER_PATH,
+                        per_user_active=bool(app_inst["per_user_state"]["active"]),
+                    )
+                    if outcome != "absent":
+                        return
+            except asyncio.CancelledError:
+                return
+
+        app_inst["update_watch_task"] = asyncio.create_task(_watch_agy_update_marker(), name="agy-update-watch")
+
     async def on_cleanup(app_inst: web.Application) -> None:
-        boot_task = app_inst.get("boot_task")
-        if boot_task and not boot_task.done():
-            boot_task.cancel()
+        for task_key in ("boot_task", "update_watch_task"):
+            task = app_inst.get(task_key)
+            if task and not task.done():
+                task.cancel()
         for ws in list(app_inst["websockets"]):
             await ws.close(code=1001, message=b"Server shutting down")
         for term_entry in list(app_inst["terminal_websockets"].values()):

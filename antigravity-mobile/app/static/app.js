@@ -886,6 +886,9 @@
         if (msg.ok && (msg.action === "app_toggle" || msg.action === "app_sync_mcp") && typeof msg.message === "string" && msg.message.includes("Restart agy")) {
           state.settings.mcpChanged = true;
         }
+        if (msg.ok && msg.action === "cli_update" && typeof msg.message === "string" && msg.message.includes("Restart agy")) {
+          state.settings.cliUpdated = true;
+        }
         if (!msg.ok && msg.action === "agy") state.settings.agyChanged = false;
         if (msg.action === "conversations_clean_preview") {
           state.settings.cleanPreview = {
@@ -1094,6 +1097,11 @@
   function setAgentVersion(version) {
     state.agentVersion = String(version || "");
     els.agentVersion.textContent = state.agentVersion ? `agy ${state.agentVersion} · Home Assistant` : "Home Assistant";
+    const installed = state.settings.data && state.settings.data.version;
+    if (state.settings.cliUpdated && installed && String(installed).trim() === state.agentVersion.trim()) {
+      state.settings.cliUpdated = false;
+    }
+    if (state.settings.page) renderSettings();
   }
 
   function appendTimelineText(role, text, timestamp, messageId) {
