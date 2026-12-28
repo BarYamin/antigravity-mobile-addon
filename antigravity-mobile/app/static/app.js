@@ -122,6 +122,7 @@
     backgroundActivities: [],
     bgTickTimer: null,
     pendingPermissions: [],
+    askDrafts: {},
     sessions: [],
     runningSessionIds: [],
     waitingSessionIds: [],
@@ -1915,60 +1916,315 @@
         Array.isArray(it.args.questions) &&
         it.args.questions.length
       ) {
-        return it.args.questions;
+        return {
+          id: `${state.sessionId}:${it.toolCallId || i}`,
+          questions: it.args.questions,
+        };
       }
     }
     return null;
   }
 
-  function renderAskQuestionCard(questions) {
+  function cleanAskOptionLabel(label) {
+    const trimmed = String(label || "").trim();
+    const stripped = trimmed.replace(/^\(recommended\)\s*/i, "").trim();
+    return stripped || trimmed;
+  }
+
+  function getAskQuestionAnswers(qEntry) {
+    if (!qEntry || typeof qEntry !== "object") return [];
+    const answers = [];
+    if (Array.isArray(qEntry.selected)) {
+      qEntry.selected.forEach((opt) => {
+        const clean = cleanAskOptionLabel(opt);
+        if (clean) answers.push(clean);
+      });
+    }
+    if (qEntry.otherActive) {
+      const custom = String(qEntry.otherText || "").trim();
+      if (custom) answers.push(custom);
+    }
+    return answers;
+  }
+
+  function formatAskQuestionAnswers(questions, draft) {
+    if (!Array.isArray(questions) || !questions.length || !draft) return "";
+    const singleQuestion = questions.length === 1;
+    const blocks = [];
+
+    questions.forEach((_, qIdx) => {
+      const answers = getAskQuestionAnswers(draft[qIdx]);
+      if (!answers.length) return;
+      if (singleQuestion) {
+        if (answers.length === 1) {
+          blocks.push(answers[0]);
+        } else {
+          blocks.push(answers.map((a) => `- ${a}`).join("\n"));
+        }
+      } else if (answers.length === 1) {
+        blocks.push(`Q${qIdx + 1}: ${answers[0]}`);
+      } else {
+        blocks.push(`Q${qIdx + 1}:\n${answers.map((a) => `- ${a}`).join("\n")}`);
+      }
+    });
+
+    return blocks.join("\n");
+  }
+
+  function submitStructuredAskAnswer(askId, formattedText) {
+    const clean = String(formattedText || "").trim();
+    if (!clean || state.loadingSessionId) return false;
+    if (voice && voice.isListening()) {
+      voice.stop({ reason: "send" });
+    }
+    const extraNote = els.promptInput.value.trim();
+    const combined = extraNote ? `${clean}\n\n${extraNote}` : clean;
+    const ok = sendWS({
+      type: "prompt",
+      text: combined,
+      attachments: state.attachments.map((a) => {
+        const out = { kind: a.kind, mimeType: a.mimeType, name: a.name };
+        if (a.kind === "text") out.text = a.text;
+        else out.data = a.base64;
+        return out;
+      }),
+    });
+    if (!ok) return false;
+
+    delete state.askDrafts[askId];
+    if (extraNote) {
+      els.promptInput.value = "";
+      autoResizeInput();
+    }
+    if (state.attachments.length) {
+      stopAudioPreview();
+      state.attachments.forEach((a) => revokeAttachmentBlob(a));
+      state.attachments = [];
+      renderAttachments();
+    }
+    hideSlashPopover();
+    updateSendEnabled();
+    return true;
+  }
+
+  function renderAskQuestionCard(ask) {
+    const questions = Array.isArray(ask && ask.questions) ? ask.questions : Array.isArray(ask) ? ask : [];
+    const askId = (ask && ask.id) || `${state.sessionId || "s"}:ask`;
+    if (!state.askDrafts[askId]) {
+      state.askDrafts[askId] = {};
+    }
+    const draft = state.askDrafts[askId];
+    const ensureEntry = (qIdx) => {
+      if (!draft[qIdx]) {
+        draft[qIdx] = { selected: [], otherActive: false, otherText: "" };
+      }
+      return draft[qIdx];
+    };
+
     const card = document.createElement("div");
     card.className = "ask-options-card";
     const singleQuestion = questions.length === 1;
+    const totalQuestions = questions.filter((q) => Array.isArray(q.options) && q.options.length).length;
+    const singleInstantMode = singleQuestion && !Boolean(questions[0] && questions[0].is_multi_select);
+
+    const footerEl = document.createElement("div");
+    footerEl.className = "ask-card-footer";
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.className = "ask-clear-btn";
+    clearBtn.textContent = "Clear";
+    const submitBtn = document.createElement("button");
+    submitBtn.type = "button";
+    submitBtn.className = "ask-submit-btn";
+
+    const questionControls = [];
+
+    function syncCardUI() {
+      let answeredCount = 0;
+      let anyOtherActive = false;
+      questionControls.forEach(({ qIdx, isMulti, optionBtns, otherBtn, otherInput }) => {
+        const entry = ensureEntry(qIdx);
+        const answers = getAskQuestionAnswers(entry);
+        if (answers.length) answeredCount += 1;
+        if (entry.otherActive) anyOtherActive = true;
+
+        optionBtns.forEach(({ btn, label, indicator }) => {
+          const isSel = entry.selected.includes(label);
+          btn.classList.toggle("selected", isSel);
+          btn.setAttribute("aria-pressed", isSel ? "true" : "false");
+          indicator.textContent = isMulti ? (isSel ? "☑" : "☐") : isSel ? "●" : "○";
+        });
+
+        otherBtn.classList.toggle("selected", entry.otherActive);
+        otherBtn.setAttribute("aria-pressed", entry.otherActive ? "true" : "false");
+        const otherInd = otherBtn.querySelector(".ask-opt-indicator");
+        if (otherInd) {
+          otherInd.textContent = isMulti ? (entry.otherActive ? "☑" : "☐") : entry.otherActive ? "●" : "○";
+        }
+        otherInput.classList.toggle("hidden", !entry.otherActive);
+      });
+
+      const showFooter = !singleInstantMode || anyOtherActive;
+      footerEl.classList.toggle("hidden", !showFooter);
+      clearBtn.classList.toggle("hidden", answeredCount === 0 && !anyOtherActive);
+      submitBtn.disabled = answeredCount === 0;
+      if (singleQuestion) {
+        submitBtn.textContent = "Submit answer";
+      } else if (answeredCount > 0 && answeredCount < totalQuestions) {
+        submitBtn.textContent = `Submit answers (${answeredCount}/${totalQuestions})`;
+      } else {
+        submitBtn.textContent =
+          totalQuestions > 1 && answeredCount === totalQuestions
+            ? `Submit all (${answeredCount}/${totalQuestions})`
+            : "Submit answers";
+      }
+    }
 
     questions.forEach((q, qIdx) => {
       const opts = Array.isArray(q.options) ? q.options : [];
       if (!opts.length) return;
       const isMulti = Boolean(q.is_multi_select);
+      const entry = ensureEntry(qIdx);
 
       const block = document.createElement("div");
       block.className = "ask-question-block";
 
       const hdr = document.createElement("div");
       hdr.className = "ask-question-label";
-      hdr.textContent = singleQuestion
-        ? "Choose an option:"
+      const hdrText = document.createElement("span");
+      hdrText.textContent = singleQuestion
+        ? q.question || "Choose an option:"
         : `Q${qIdx + 1}: ${q.question || "Choose an option"}`;
+      hdr.appendChild(hdrText);
+      if (isMulti) {
+        const hint = document.createElement("span");
+        hint.className = "ask-multi-hint";
+        hint.textContent = "Multi-select";
+        hdr.appendChild(hint);
+      }
       block.appendChild(hdr);
 
       const btnWrap = document.createElement("div");
       btnWrap.className = "ask-options-list";
+      const optionBtns = [];
+
       opts.forEach((optText) => {
         const label = String(optText || "");
         const btn = document.createElement("button");
         btn.type = "button";
         btn.className =
           "ask-option-btn" + (label.toLowerCase().startsWith("(recommended)") ? " recommended" : "");
-        btn.textContent = label;
+        const indicator = document.createElement("span");
+        indicator.className = "ask-opt-indicator";
+        indicator.setAttribute("aria-hidden", "true");
+        const textSpan = document.createElement("span");
+        textSpan.className = "ask-opt-text";
+        textSpan.textContent = label;
+        btn.append(indicator, textSpan);
+
         btn.addEventListener("click", () => {
-          if (singleQuestion && !isMulti) {
-            els.promptInput.value = label;
-            submitPrompt();
-          } else {
-            const cur = els.promptInput.value.trim();
-            els.promptInput.value = cur ? `${cur}\n${label}` : label;
-            els.promptInput.focus();
-            autoResizeInput();
-            updateSendEnabled();
+          if (singleInstantMode && !entry.otherActive) {
+            entry.selected = [label];
+            const formatted = formatAskQuestionAnswers(questions, draft);
+            submitStructuredAskAnswer(askId, formatted);
+            return;
           }
+          if (isMulti) {
+            const existingIdx = entry.selected.indexOf(label);
+            if (existingIdx >= 0) entry.selected.splice(existingIdx, 1);
+            else entry.selected.push(label);
+          } else {
+            if (entry.selected.length === 1 && entry.selected[0] === label) {
+              entry.selected = [];
+            } else {
+              entry.selected = [label];
+              entry.otherActive = false;
+            }
+          }
+          syncCardUI();
         });
         btnWrap.appendChild(btn);
+        optionBtns.push({ btn, label, indicator });
       });
+
+      const otherBtn = document.createElement("button");
+      otherBtn.type = "button";
+      otherBtn.className = "ask-option-btn ask-option-other";
+      const otherInd = document.createElement("span");
+      otherInd.className = "ask-opt-indicator";
+      otherInd.setAttribute("aria-hidden", "true");
+      const otherLbl = document.createElement("span");
+      otherLbl.className = "ask-opt-text";
+      otherLbl.textContent = "Other…";
+      otherBtn.append(otherInd, otherLbl);
+
+      const otherInput = document.createElement("input");
+      otherInput.type = "text";
+      otherInput.className = "ask-other-input hidden";
+      otherInput.placeholder = "Type your own answer…";
+      otherInput.value = entry.otherText || "";
+      otherInput.setAttribute("aria-label", singleQuestion ? "Custom answer" : `Custom answer for Q${qIdx + 1}`);
+
+      otherBtn.addEventListener("click", () => {
+        entry.otherActive = !entry.otherActive;
+        if (entry.otherActive && !isMulti) {
+          entry.selected = [];
+        }
+        syncCardUI();
+        if (entry.otherActive) {
+          otherInput.focus();
+        }
+      });
+
+      otherInput.addEventListener("input", () => {
+        entry.otherText = otherInput.value;
+        syncCardUI();
+      });
+      otherInput.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" && !ev.shiftKey) {
+          ev.preventDefault();
+          const formatted = formatAskQuestionAnswers(questions, draft);
+          if (formatted && (singleQuestion || !submitBtn.disabled)) {
+            submitStructuredAskAnswer(askId, formatted);
+          }
+        }
+      });
+
+      btnWrap.appendChild(otherBtn);
       block.appendChild(btnWrap);
+      block.appendChild(otherInput);
       card.appendChild(block);
+
+      questionControls.push({ qIdx, isMulti, optionBtns, otherBtn, otherInput });
     });
+
+    clearBtn.addEventListener("click", () => {
+      questions.forEach((_, qIdx) => {
+        draft[qIdx] = { selected: [], otherActive: false, otherText: "" };
+      });
+      questionControls.forEach(({ otherInput }) => {
+        otherInput.value = "";
+      });
+      syncCardUI();
+    });
+
+    submitBtn.addEventListener("click", () => {
+      const formatted = formatAskQuestionAnswers(questions, draft);
+      if (formatted) {
+        submitStructuredAskAnswer(askId, formatted);
+      }
+    });
+
+    footerEl.append(clearBtn, submitBtn);
+    card.appendChild(footerEl);
+    syncCardUI();
     return card;
   }
+
+  window.AgAskQuestion = {
+    cleanAskOptionLabel,
+    formatAskQuestionAnswers,
+  };
 
   function renderToolGroup(items, baseIdx, openKeys) {
     const toolItems = items.filter((it) => it.type === "tool_call");

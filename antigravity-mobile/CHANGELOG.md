@@ -2,6 +2,11 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.10.1-beta.1
+- **Structured Interactive `ask_question` Cards**:
+  - Replaces raw prompt-box appending with stateful in-card selection (radio circles for single-select that swap choices instead of duplicating lines, checkboxes for `is_multi_select: true`, per-question **Other…** inline text inputs, and **Clear** / **Submit answers (N/M)** footer — preserving 1-tap instant submit for single radio questions)
+  - Persists in-progress selections across timeline redraws (`state.askDrafts`) and submits concise, unambiguous `Q1:` / `Q2:` formatted replies (with bullet lists for multi-select and stripped `(Recommended)` prefixes) without repeating long question text or overwriting the composer
+
 ## 1.10.0-beta.1
 - **Agent-View Drawer Grouping & Waiting Counter**:
   - Groups the conversation drawer into non-empty status sections (**Needs you** → **Working** → **Pinned** → **Ready** → **Recent**, falling back to a flat list while searching) with section count pills and a one-tap **Jump to waiting** banner when a background chat needs approval or an answer
