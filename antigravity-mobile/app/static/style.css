@@ -1702,9 +1702,24 @@ body {
 }
 
 .ask-question-label {
-  font-size: 12px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
   font-weight: 650;
   color: var(--warning);
+}
+
+.ask-multi-hint {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+  flex-shrink: 0;
 }
 
 .ask-options-list {
@@ -1715,6 +1730,9 @@ body {
 
 .ask-option-btn {
   width: 100%;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
   text-align: left;
   min-height: 40px;
   padding: 9px 12px;
@@ -1724,7 +1742,20 @@ body {
   color: var(--text);
   font-size: 13.5px;
   font-weight: 500;
+  line-height: 1.35;
   cursor: pointer;
+}
+
+.ask-opt-indicator {
+  font-size: 14px;
+  line-height: 1.3;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.ask-opt-text {
+  flex: 1;
+  min-width: 0;
 }
 
 .ask-option-btn.recommended {
@@ -1732,9 +1763,81 @@ body {
   background: var(--accent-soft);
 }
 
+.ask-option-btn.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft, rgba(99, 102, 241, 0.16));
+}
+
+.ask-option-btn.selected .ask-opt-indicator {
+  color: var(--accent);
+}
+
+.ask-option-btn.ask-option-other {
+  border-style: dashed;
+}
+
 .ask-option-btn:hover,
 .ask-option-btn:active {
   border-color: var(--accent);
+}
+
+.ask-other-input {
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid var(--accent-border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: 13.5px;
+  outline: none;
+}
+
+.ask-other-input:focus {
+  border-color: var(--accent);
+}
+
+.ask-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+
+.ask-clear-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  padding: 8px 10px;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ask-clear-btn:hover,
+.ask-clear-btn:active {
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.ask-submit-btn {
+  min-height: 38px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: none;
+  background: var(--accent);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.ask-submit-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* Permission Approval Card */
