@@ -2,6 +2,10 @@
 
 All notable changes to **Antigravity Mobile for Home Assistant** are documented in this file.
 
+## 1.10.1-beta.3
+- **HA 2026 YAML Standards Rule Refresh**:
+  - Updated `harness/rules/ha-yaml-standards.md` with modern Home Assistant 2026 syntax rules, version gates (`2026.2`–`2026.11`), safe Jinja2 helpers (`has_value()`, `entity_name()`, `time_since()`), and targeted-edit safety guardrails (adapted from `AssafMiron/antigravity-home-assistant`, MIT License)
+
 ## 1.10.1-beta.2
 - **Automatic Idle Reload & Restart Prompt for `agy` CLI Updates**:
   - Startup background auto-updates (`00-setup-antigravity.sh`) now write an atomic update marker (`/tmp/agy_updated_version`) whenever a newer `agy` version is installed; `server.py` detects it and cleanly restarts `agy acp` automatically if idle (preserving the active session and never interrupting a running turn)
