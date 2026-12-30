@@ -185,8 +185,14 @@ python3 -m unittest discover -s tests -v
 
 ---
 
+## Acknowledgments
+
+Parts of the bundled Home Assistant smart-home harness (`antigravity-mobile/harness/` — including `GEMINI.md`, `hooks.json`, `rules/ha-yaml-standards.md`, the 6 Home Assistant skills, and lifecycle hooks), as well as portions of `ha-api`, `00-setup-antigravity.sh`, and the wrapped-URL resolver, are reused and adapted from [**AssafMiron/antigravity-home-assistant**](https://github.com/AssafMiron/antigravity-home-assistant) under the MIT License. See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for the preserved copyright and license notice.
+
+---
+
 ## License & Disclaimer
 
-Released under the [MIT License](./LICENSE).
+Released under the [MIT License](./LICENSE). See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for third-party attribution and license notices.
 
 > *Antigravity Mobile for Home Assistant is an unofficial, independent community project and is not affiliated with, endorsed by, or sponsored by Google or Home Assistant / Nabu Casa.*
